@@ -1,0 +1,103 @@
+diff --git a/src/main/java/com/example/demo/catalog/internal/queries/ExcursionReviewFactsHandler.java b/src/main/java/com/example/demo/catalog/internal/queries/ExcursionReviewFactsHandler.java
+index 5784dd56..7e9243e8 100644
+--- a/src/main/java/com/example/demo/catalog/internal/queries/ExcursionReviewFactsHandler.java
++++ b/src/main/java/com/example/demo/catalog/internal/queries/ExcursionReviewFactsHandler.java
+@@ -1,10 +1,11 @@
+ package com.example.demo.catalog.internal.queries;
+ 
+-import com.example.demo.catalog.ExcursionReviewFacts;
++import com.example.demo.catalog.ExcursionCardQueries;
+ import com.example.demo.catalog.internal.domain.live.State;
+ import com.example.demo.catalog.internal.external.ExcursionRefGateway;
+ import com.example.demo.catalog.internal.queries.views.RefOrdering;
+ import com.example.demo.shared.annotations.Queries;
++import com.example.demo.shared.spi.ExcursionReviewFacts;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Objects;
+@@ -23,10 +24,17 @@ class ExcursionReviewFactsHandler implements ExcursionReviewFacts {
+ 
+     private final ExcursionReviewFactsRepository repository;
+     private final ExcursionRefGateway refs;
++    private final ExcursionCardQueries cards;
+ 
+-    ExcursionReviewFactsHandler(ExcursionReviewFactsRepository repository, ExcursionRefGateway refs) {
++    ExcursionReviewFactsHandler(ExcursionReviewFactsRepository repository, ExcursionRefGateway refs, ExcursionCardQueries cards) {
+         this.repository = repository;
+         this.refs = refs;
++        this.cards = cards;
++    }
++
++    @Override
++    public Optional<LiveIdentity> liveIdentity(UUID excursionId) {
++        return cards.liveCard(excursionId).map(card -> new LiveIdentity(card.slug(), card.title()));
+     }
+ 
+     @Override
+diff --git a/src/main/java/com/example/demo/review/internal/external/CatalogGateway.java b/src/main/java/com/example/demo/review/internal/external/CatalogGateway.java
+index 699ba4ba..695630d0 100644
+--- a/src/main/java/com/example/demo/review/internal/external/CatalogGateway.java
++++ b/src/main/java/com/example/demo/review/internal/external/CatalogGateway.java
+@@ -1,8 +1,7 @@
+ package com.example.demo.review.internal.external;
+ 
+-import com.example.demo.catalog.ExcursionCardQueries;
+-import com.example.demo.catalog.ExcursionReviewFacts;
+ import com.example.demo.shared.domain.i18n.Translated;
++import com.example.demo.shared.spi.ExcursionReviewFacts;
+ import java.util.List;
+ import java.util.Optional;
+ import java.util.UUID;
+@@ -18,11 +17,9 @@ import org.springframework.stereotype.Component;
+ public class CatalogGateway {
+ 
+     private final ExcursionReviewFacts facts;
+-    private final ExcursionCardQueries cards;
+ 
+-    CatalogGateway(ExcursionReviewFacts facts, ExcursionCardQueries cards) {
++    CatalogGateway(ExcursionReviewFacts facts) {
+         this.facts = facts;
+-        this.cards = cards;
+     }
+ 
+     /** Empty when catalog does not know the excursion (deleted since the booking — register without facts). */
+@@ -38,8 +35,8 @@ public class CatalogGateway {
+      * not trusted for this (it stops being current the moment catalog renames or delists).
+      */
+     public Optional<LiveExcursion> liveExcursion(UUID excursionId) {
+-        return cards.liveCard(excursionId)
+-                .map(card -> new LiveExcursion(card.slug(), card.title()));
++        return facts.liveIdentity(excursionId)
++                .map(live -> new LiveExcursion(live.slug(), live.title()));
+     }
+ 
+     /**
+diff --git a/src/main/java/com/example/demo/catalog/ExcursionReviewFacts.java b/src/main/java/com/example/demo/shared/spi/ExcursionReviewFacts.java
+similarity index 73%
+rename from src/main/java/com/example/demo/catalog/ExcursionReviewFacts.java
+rename to src/main/java/com/example/demo/shared/spi/ExcursionReviewFacts.java
+index 800046dc..fe523761 100644
+--- a/src/main/java/com/example/demo/catalog/ExcursionReviewFacts.java
++++ b/src/main/java/com/example/demo/shared/spi/ExcursionReviewFacts.java
+@@ -1,5 +1,6 @@
+-package com.example.demo.catalog;
++package com.example.demo.shared.spi;
+ 
++import com.example.demo.shared.domain.i18n.Translated;
+ import java.util.Optional;
+ import java.util.List;
+ import java.util.UUID;
+@@ -16,6 +17,13 @@ public interface ExcursionReviewFacts {
+     /** Empty when the excursion id is unknown. */
+     Optional<Facts> forExcursion(UUID excursionId);
+ 
++    /** The excursion's live storefront identity (current slug and title), or empty when it is not on sale. */
++    Optional<LiveIdentity> liveIdentity(UUID excursionId);
++
++    /** A live excursion as a review consumer needs it: the link's slug and the display title. */
++    record LiveIdentity(String slug, Translated<String> title) {
++    }
++
+     /**
+      * {@code reviewPointIds} are the assigned points in the excursion's EFFECTIVE display order — its own
+      * arrangement if it has one, else the reference lists' global order — which is the order a review form asks

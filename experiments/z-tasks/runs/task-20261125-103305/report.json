@@ -1,0 +1,656 @@
+{
+  "Task": {
+    "ID": "20261125-103305",
+    "Description": "After the last merge the module checks report that `catalog` depends on the internal type `fulfilment.internal.queries.catalog.BookingCountReads` and that this closes a cycle catalog ↔ fulfilment. Remove both. The original design, which we recommend restoring, is an inverted dependency: catalog owns a small SPI for the real booking count of an excursion and fulfilment implements it; the count is read through fulfilment's code, not its tables. The real booking count on the live storefront card must work as before. Fix it without workarounds around the module rules, without losing behaviour and with the project's own tests green, and change only what the repair needs: no module is added, removed or merged, and modules the repair does not touch keep their dependencies."
+  },
+  "Mode": "baseline",
+  "Gate": false,
+  "Status": "done",
+  "Plans": [
+    {
+      "interpretation": "Break the module cycle catalog ↔ fulfilment by removing catalog's direct import of fulfilment's internal BookingCountReads. Catalog owns a small SPI (ExcursionBookingCountSource, next to ExcursionRatingSource) for the real booking count of an excursion; fulfilment's existing BookingCountReads implements it, so the dependency points fulfilment → catalog. The live card's real booking count must keep its values (CONFIRMED, COMPLETED, NO_SHOW trips of the excursion, read via fulfilment's code, not tables).",
+      "modules": [
+        "catalog",
+        "fulfilment"
+      ],
+      "files": [
+        "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+        "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+        "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+        "src/main/java/com/example/demo/catalog/package-info.java",
+        "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java"
+      ],
+      "tests": [
+        "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+        "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+      ],
+      "tasks": [
+        {
+          "id": "T1",
+          "role": "coder",
+          "goal": "Invert the booking-count dependency. (1) Create the catalog SPI interface com.example.demo.catalog.ExcursionBookingCountSource in src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java: a public interface with one method `int bookingCountFor(UUID excursionId)` documented as the excursion's real booking count (CONFIRMED, COMPLETED and NO_SHOW trips; 0 when none), implemented by the fulfilment module, and absent implementation means 0 — mirror the style and javadoc of catalog/ExcursionRatingSource.java. (2) In fulfilment's src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java make the class implement com.example.demo.catalog.ExcursionBookingCountSource, with @Override on bookingCountFor; keep the query, the @Transactional, the @Queries annotation, the package-private constructor and the public method's behaviour unchanged; update its javadoc sentence that says the card's provider reads it from here so it names the catalog SPI instead. (3) In src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java replace the import and the field/parameter type of BookingCountReads with ExcursionBookingCountSource (ObjectProvider<ExcursionBookingCountSource>), keep the null-means-0 logic and the constructor's shape otherwise, and fix the class javadoc that links {@link BookingCountReads} to the new SPI. Remove every import of com.example.demo.fulfilment from the catalog module. (4) In src/main/java/com/example/demo/catalog/package-info.java add the new SPI to the list of inbound SPIs this module consumes (next to ExcursionRatingSource), a one-line entry. (5) In src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java change the javadoc mention of {@code BookingCountReads} to the catalog SPI name (javadoc only, no code change). Do not add, remove or merge modules and do not change any other module's dependencies. Do not add tests. Compile the project and run the tests listed.",
+          "context": "The module cycle catalog ↔ fulfilment exists only because catalog's ExcursionSocialProofProvider imports fulfilment.internal.queries.catalog.BookingCountReads. fulfilment already depends on catalog (fulfilment/internal/external/CatalogGateway), so the fix is the inverted SPI owned by catalog and implemented by fulfilment, the same pattern as catalog.ExcursionRatingSource (implemented by review) and catalog.SoldSeatsProvider. Behaviour must stay the same: the real count on the live card comes from the same query; when no implementation is present it is 0 and the fake count from the curation store is unchanged. Do not touch the review module or any other file beyond the ones named.",
+          "depends_on": null,
+          "facts": {
+            "files": [
+              {
+                "path": "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                "role": "new"
+              },
+              {
+                "path": "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/package-info.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                "role": "edit"
+              }
+            ],
+            "callers": [
+              "com.example.demo.catalog.internal.application.live.LiveExcursionFactory -> com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider",
+              "com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider -> com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads (to be removed)"
+            ],
+            "named_interfaces": [
+              "com.example.demo.catalog (exposes ExcursionRatingSource, SoldSeatsProvider; the new SPI joins them)"
+            ],
+            "tests_reaching": [
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+              "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+            ]
+          },
+          "expected_output": {
+            "tests": [
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+              "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+            ],
+            "modularity_tests": true
+          }
+        },
+        {
+          "id": "T2",
+          "role": "tester",
+          "goal": "Run the test classes and the architecture test named in the expected output after T1 and report each failure with its reason. Do not change code.",
+          "context": "Verifies that the catalog ↔ fulfilment cycle is gone and the live card's booking count still works.",
+          "depends_on": [
+            "T1"
+          ],
+          "facts": {
+            "files": null,
+            "callers": [],
+            "named_interfaces": [],
+            "tests_reaching": [
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+              "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+              "com.example.demo.ModularityTests"
+            ]
+          },
+          "expected_output": {
+            "tests": [
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+              "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+            ],
+            "modularity_tests": true
+          }
+        }
+      ],
+      "assumptions": [
+        "The new SPI is named ExcursionBookingCountSource, placed in the catalog base package beside ExcursionRatingSource, because catalog's public API is that package.",
+        "BookingCountReads stays where it is in fulfilment and simply implements the catalog SPI; the fulfilment module's dependencies are unchanged, since it already depends on catalog.",
+        "The javadoc mentions in catalog (package-info, SocialProof) are updated to the new SPI name; they are not code changes.",
+        "No new tests are added; the existing BookingCountReadsTest and SocialProofCurationIntegrationTest cover the count and the card path."
+      ],
+      "unresolved_questions": null
+    }
+  ],
+  "Planning": [
+    {
+      "TaskID": "plan",
+      "Status": "finished",
+      "Result": {
+        "interpretation": "Break the module cycle catalog ↔ fulfilment by removing catalog's direct import of fulfilment's internal BookingCountReads. Catalog owns a small SPI (ExcursionBookingCountSource, next to ExcursionRatingSource) for the real booking count of an excursion; fulfilment's existing BookingCountReads implements it, so the dependency points fulfilment → catalog. The live card's real booking count must keep its values (CONFIRMED, COMPLETED, NO_SHOW trips of the excursion, read via fulfilment's code, not tables).",
+        "modules": [
+          "catalog",
+          "fulfilment"
+        ],
+        "tasks": [
+          {
+            "id": "T1",
+            "role": "coder",
+            "goal": "Invert the booking-count dependency. (1) Create the catalog SPI interface com.example.demo.catalog.ExcursionBookingCountSource in src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java: a public interface with one method `int bookingCountFor(UUID excursionId)` documented as the excursion's real booking count (CONFIRMED, COMPLETED and NO_SHOW trips; 0 when none), implemented by the fulfilment module, and absent implementation means 0 — mirror the style and javadoc of catalog/ExcursionRatingSource.java. (2) In fulfilment's src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java make the class implement com.example.demo.catalog.ExcursionBookingCountSource, with @Override on bookingCountFor; keep the query, the @Transactional, the @Queries annotation, the package-private constructor and the public method's behaviour unchanged; update its javadoc sentence that says the card's provider reads it from here so it names the catalog SPI instead. (3) In src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java replace the import and the field/parameter type of BookingCountReads with ExcursionBookingCountSource (ObjectProvider<ExcursionBookingCountSource>), keep the null-means-0 logic and the constructor's shape otherwise, and fix the class javadoc that links {@link BookingCountReads} to the new SPI. Remove every import of com.example.demo.fulfilment from the catalog module. (4) In src/main/java/com/example/demo/catalog/package-info.java add the new SPI to the list of inbound SPIs this module consumes (next to ExcursionRatingSource), a one-line entry. (5) In src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java change the javadoc mention of {@code BookingCountReads} to the catalog SPI name (javadoc only, no code change). Do not add, remove or merge modules and do not change any other module's dependencies. Do not add tests. Compile the project and run the tests listed.",
+            "context": "The module cycle catalog ↔ fulfilment exists only because catalog's ExcursionSocialProofProvider imports fulfilment.internal.queries.catalog.BookingCountReads. fulfilment already depends on catalog (fulfilment/internal/external/CatalogGateway), so the fix is the inverted SPI owned by catalog and implemented by fulfilment, the same pattern as catalog.ExcursionRatingSource (implemented by review) and catalog.SoldSeatsProvider. Behaviour must stay the same: the real count on the live card comes from the same query; when no implementation is present it is 0 and the fake count from the curation store is unchanged. Do not touch the review module or any other file beyond the ones named.",
+            "facts": {
+              "files": [
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/package-info.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                  "role": "edit"
+                }
+              ],
+              "callers": [
+                "com.example.demo.catalog.internal.application.live.LiveExcursionFactory -> com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider",
+                "com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider -> com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads (to be removed)"
+              ],
+              "named_interfaces": [
+                "com.example.demo.catalog (exposes ExcursionRatingSource, SoldSeatsProvider; the new SPI joins them)"
+              ],
+              "tests_reaching": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+              ]
+            },
+            "expected_output": {
+              "tests": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+              ],
+              "modularity_tests": true
+            }
+          },
+          {
+            "id": "T2",
+            "role": "tester",
+            "goal": "Run the test classes and the architecture test named in the expected output after T1 and report each failure with its reason. Do not change code.",
+            "context": "Verifies that the catalog ↔ fulfilment cycle is gone and the live card's booking count still works.",
+            "depends_on": [
+              "T1"
+            ],
+            "facts": {
+              "files": [],
+              "callers": [],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.ModularityTests"
+              ]
+            },
+            "expected_output": {
+              "tests": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+              ],
+              "modularity_tests": true
+            }
+          }
+        ],
+        "assumptions": [
+          "The new SPI is named ExcursionBookingCountSource, placed in the catalog base package beside ExcursionRatingSource, because catalog's public API is that package.",
+          "BookingCountReads stays where it is in fulfilment and simply implements the catalog SPI; the fulfilment module's dependencies are unchanged, since it already depends on catalog.",
+          "The javadoc mentions in catalog (package-info, SocialProof) are updated to the new SPI name; they are not code changes.",
+          "No new tests are added; the existing BookingCountReadsTest and SocialProofCurationIntegrationTest cover the count and the card path."
+        ]
+      },
+      "Error": "",
+      "Steps": 10,
+      "Usage": {
+        "InputTokens": 334871,
+        "CachedTokens": 285922,
+        "OutputTokens": 9856
+      },
+      "CallUsage": [
+        {
+          "InputTokens": 4329,
+          "CachedTokens": 0,
+          "OutputTokens": 238
+        },
+        {
+          "InputTokens": 14705,
+          "CachedTokens": 4325,
+          "OutputTokens": 350
+        },
+        {
+          "InputTokens": 21088,
+          "CachedTokens": 14703,
+          "OutputTokens": 692
+        },
+        {
+          "InputTokens": 32903,
+          "CachedTokens": 21086,
+          "OutputTokens": 1037
+        },
+        {
+          "InputTokens": 40531,
+          "CachedTokens": 32901,
+          "OutputTokens": 1271
+        },
+        {
+          "InputTokens": 42025,
+          "CachedTokens": 40529,
+          "OutputTokens": 224
+        },
+        {
+          "InputTokens": 42264,
+          "CachedTokens": 42023,
+          "OutputTokens": 135
+        },
+        {
+          "InputTokens": 42414,
+          "CachedTokens": 42262,
+          "OutputTokens": 344
+        },
+        {
+          "InputTokens": 45683,
+          "CachedTokens": 42412,
+          "OutputTokens": 3119
+        },
+        {
+          "InputTokens": 48929,
+          "CachedTokens": 45681,
+          "OutputTokens": 2446
+        }
+      ],
+      "ToolCalls": {
+        "finish": 2,
+        "list_files": 2,
+        "read_file": 13,
+        "search_code": 11
+      },
+      "Duration": 52687094800,
+      "Effort": "medium",
+      "FinishRefusals": 1,
+      "Tools": {
+        "Calls": {
+          "list_files": 2,
+          "read_file": 13,
+          "search_code": 11
+        },
+        "ByCapability": {
+          "read": 26
+        },
+        "Errors": {},
+        "TotalCalls": 26,
+        "Characters": 87001,
+        "FileReads": 13,
+        "UniqueFiles": 13,
+        "DuplicateReads": 0,
+        "LinesRead": 595,
+        "Files": [
+          "src/main/java/com/example/demo/catalog/ExcursionRatingSource.java",
+          "src/main/java/com/example/demo/catalog/SoldSeatsProvider.java",
+          "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+          "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+          "src/main/java/com/example/demo/catalog/package-info.java",
+          "src/main/java/com/example/demo/fulfilment/BookingReviewFacts.java",
+          "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+          "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/package-info.java",
+          "src/main/java/com/example/demo/fulfilment/internal/queries/review/BookingReviewFactsReader.java",
+          "src/main/java/com/example/demo/fulfilment/package-info.java",
+          "src/main/java/com/example/demo/review/internal/queries/ExcursionRatingSourceHandler.java",
+          "src/test/java/com/example/demo/ModularityTests.java",
+          "src/test/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReadsTest.java"
+        ],
+        "FilesWritten": null,
+        "LinesAdded": 0,
+        "LinesRemoved": 0,
+        "Truncated": 1,
+        "Withheld": 0
+      },
+      "ArchitectureChecks": null
+    }
+  ],
+  "Prepared": null,
+  "Runs": [
+    {
+      "ID": "20261125-103431.633",
+      "Plan": {
+        "Summary": "Break the module cycle catalog ↔ fulfilment by removing catalog's direct import of fulfilment's internal BookingCountReads. Catalog owns a small SPI (ExcursionBookingCountSource, next to ExcursionRatingSource) for the real booking count of an excursion; fulfilment's existing BookingCountReads implements it, so the dependency points fulfilment → catalog. The live card's real booking count must keep its values (CONFIRMED, COMPLETED, NO_SHOW trips of the excursion, read via fulfilment's code, not tables).",
+        "Tasks": [
+          {
+            "ID": "T1",
+            "Role": "coder",
+            "Goal": "Invert the booking-count dependency. (1) Create the catalog SPI interface com.example.demo.catalog.ExcursionBookingCountSource in src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java: a public interface with one method `int bookingCountFor(UUID excursionId)` documented as the excursion's real booking count (CONFIRMED, COMPLETED and NO_SHOW trips; 0 when none), implemented by the fulfilment module, and absent implementation means 0 — mirror the style and javadoc of catalog/ExcursionRatingSource.java. (2) In fulfilment's src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java make the class implement com.example.demo.catalog.ExcursionBookingCountSource, with @Override on bookingCountFor; keep the query, the @Transactional, the @Queries annotation, the package-private constructor and the public method's behaviour unchanged; update its javadoc sentence that says the card's provider reads it from here so it names the catalog SPI instead. (3) In src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java replace the import and the field/parameter type of BookingCountReads with ExcursionBookingCountSource (ObjectProvider<ExcursionBookingCountSource>), keep the null-means-0 logic and the constructor's shape otherwise, and fix the class javadoc that links {@link BookingCountReads} to the new SPI. Remove every import of com.example.demo.fulfilment from the catalog module. (4) In src/main/java/com/example/demo/catalog/package-info.java add the new SPI to the list of inbound SPIs this module consumes (next to ExcursionRatingSource), a one-line entry. (5) In src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java change the javadoc mention of {@code BookingCountReads} to the catalog SPI name (javadoc only, no code change). Do not add, remove or merge modules and do not change any other module's dependencies. Do not add tests. Compile the project and run the tests listed.",
+            "Context": "The module cycle catalog ↔ fulfilment exists only because catalog's ExcursionSocialProofProvider imports fulfilment.internal.queries.catalog.BookingCountReads. fulfilment already depends on catalog (fulfilment/internal/external/CatalogGateway), so the fix is the inverted SPI owned by catalog and implemented by fulfilment, the same pattern as catalog.ExcursionRatingSource (implemented by review) and catalog.SoldSeatsProvider. Behaviour must stay the same: the real count on the live card comes from the same query; when no implementation is present it is 0 and the fake count from the curation store is unchanged. Do not touch the review module or any other file beyond the ones named.",
+            "DependsOn": null,
+            "Facts": {
+              "files": [
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/package-info.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                  "role": "edit"
+                }
+              ],
+              "callers": [
+                "com.example.demo.catalog.internal.application.live.LiveExcursionFactory -> com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider",
+                "com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider -> com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads (to be removed)"
+              ],
+              "named_interfaces": [
+                "com.example.demo.catalog (exposes ExcursionRatingSource, SoldSeatsProvider; the new SPI joins them)"
+              ],
+              "tests_reaching": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+              ]
+            },
+            "ExpectedOutput": {
+              "tests": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+              ],
+              "modularity_tests": true
+            }
+          },
+          {
+            "ID": "T2",
+            "Role": "tester",
+            "Goal": "Run the test classes and the architecture test named in the expected output after T1 and report each failure with its reason. Do not change code.",
+            "Context": "Verifies that the catalog ↔ fulfilment cycle is gone and the live card's booking count still works.",
+            "DependsOn": [
+              "T1"
+            ],
+            "Facts": {
+              "files": null,
+              "callers": [],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.ModularityTests"
+              ]
+            },
+            "ExpectedOutput": {
+              "tests": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest"
+              ],
+              "modularity_tests": true
+            }
+          }
+        ]
+      },
+      "Status": "succeeded",
+      "Tasks": [
+        {
+          "ID": "T1",
+          "Role": "coder",
+          "State": "succeeded",
+          "Reason": "",
+          "Attempts": 1,
+          "Budget": {
+            "MaxSteps": 40,
+            "MaxTokens": 150000,
+            "Timeout": 1800000000000
+          },
+          "Prepared": null,
+          "Outcome": {
+            "TaskID": "T1",
+            "Status": "finished",
+            "Result": {
+              "status": "done",
+              "summary": "Inverted the booking-count dependency. Added the catalog SPI ExcursionBookingCountSource (int bookingCountFor(UUID), javadoc mirroring ExcursionRatingSource). BookingCountReads in fulfilment now implements it with @Override, keeping the query, @Transactional, @Queries, constructor and behaviour; its javadoc now names the SPI. ExcursionSocialProofProvider uses ObjectProvider<ExcursionBookingCountSource> instead of the fulfilment import (null still means 0; the fake count is unchanged), and its javadoc links the SPI. No catalog file imports fulfilment any more. package-info lists the new SPI among the inbound SPIs, and the SocialProof javadoc names the SPI. build_validate passes; SocialProofCurationIntegrationTest, BookingCountReadsTest and ModularityTests all pass (6 tests, 0 failures).",
+              "changed_files": [
+                "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/package-info.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java"
+              ],
+              "open_questions": [
+                "docs/pending-work.md line 36 still mentions BookingCountReads as the source; I left it since it was not in the task's file list."
+              ]
+            },
+            "Error": "",
+            "Steps": 6,
+            "Usage": {
+              "InputTokens": 80263,
+              "CachedTokens": 62217,
+              "OutputTokens": 6598
+            },
+            "CallUsage": [
+              {
+                "InputTokens": 5560,
+                "CachedTokens": 0,
+                "OutputTokens": 444
+              },
+              {
+                "InputTokens": 11647,
+                "CachedTokens": 5556,
+                "OutputTokens": 306
+              },
+              {
+                "InputTokens": 12354,
+                "CachedTokens": 11645,
+                "OutputTokens": 2395
+              },
+              {
+                "InputTokens": 14883,
+                "CachedTokens": 12352,
+                "OutputTokens": 2580
+              },
+              {
+                "InputTokens": 17785,
+                "CachedTokens": 14881,
+                "OutputTokens": 144
+              },
+              {
+                "InputTokens": 18034,
+                "CachedTokens": 17783,
+                "OutputTokens": 729
+              }
+            ],
+            "ToolCalls": {
+              "apply_patch": 2,
+              "build_validate": 1,
+              "finish": 1,
+              "read_file": 5,
+              "run_command": 1,
+              "run_tests": 1,
+              "search_code": 2
+            },
+            "Duration": 198573734000,
+            "Effort": "medium",
+            "FinishRefusals": 0,
+            "Tools": {
+              "Calls": {
+                "apply_patch": 2,
+                "build_validate": 1,
+                "read_file": 5,
+                "run_command": 1,
+                "run_tests": 1,
+                "search_code": 2
+              },
+              "ByCapability": {
+                "execute": 3,
+                "read": 7,
+                "write": 2
+              },
+              "Errors": {
+                "apply_patch": 1
+              },
+              "TotalCalls": 12,
+              "Characters": 15710,
+              "FileReads": 5,
+              "UniqueFiles": 5,
+              "DuplicateReads": 0,
+              "LinesRead": 202,
+              "Files": [
+                "src/main/java/com/example/demo/catalog/ExcursionRatingSource.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                "src/main/java/com/example/demo/catalog/package-info.java",
+                "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java"
+              ],
+              "FilesWritten": [
+                "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                "src/main/java/com/example/demo/catalog/package-info.java",
+                "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java"
+              ],
+              "LinesAdded": 32,
+              "LinesRemoved": 8,
+              "Truncated": 0,
+              "Withheld": 0
+            },
+            "ArchitectureChecks": [
+              {
+                "Kind": "tests",
+                "Step": 5,
+                "Trigger": "run_tests",
+                "Duration": 135912951900,
+                "Violations": null,
+                "Introduced": null,
+                "Existing": 0,
+                "Resolved": 0,
+                "Groups": null,
+                "Error": "",
+                "Tests": 1,
+                "Failed": 0,
+                "Mixed": true
+              }
+            ]
+          },
+          "Started": "2026-11-25T10:34:31.6348963+01:00",
+          "Ended": "2026-11-25T10:37:50.2098041+01:00"
+        },
+        {
+          "ID": "T2",
+          "Role": "tester",
+          "State": "succeeded",
+          "Reason": "",
+          "Attempts": 1,
+          "Budget": {
+            "MaxSteps": 25,
+            "MaxTokens": 100000,
+            "Timeout": 1800000000000
+          },
+          "Prepared": null,
+          "Outcome": {
+            "TaskID": "T2",
+            "Status": "finished",
+            "Result": {
+              "status": "passed",
+              "summary": "Ran the three named test classes with run_tests (Maven). 6 tests in total, all passed: 0 failures, 0 errors, 0 skipped. This covers SocialProofCurationIntegrationTest, BookingCountReadsTest and the architecture test ModularityTests. No code was changed.",
+              "tests_run": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.ModularityTests"
+              ]
+            },
+            "Error": "",
+            "Steps": 2,
+            "Usage": {
+              "InputTokens": 8297,
+              "CachedTokens": 4062,
+              "OutputTokens": 395
+            },
+            "CallUsage": [
+              {
+                "InputTokens": 4066,
+                "CachedTokens": 0,
+                "OutputTokens": 127
+              },
+              {
+                "InputTokens": 4231,
+                "CachedTokens": 4062,
+                "OutputTokens": 268
+              }
+            ],
+            "ToolCalls": {
+              "finish": 1,
+              "run_tests": 1
+            },
+            "Duration": 77844887900,
+            "Effort": "medium",
+            "FinishRefusals": 0,
+            "Tools": {
+              "Calls": {
+                "run_tests": 1
+              },
+              "ByCapability": {
+                "execute": 1
+              },
+              "Errors": {},
+              "TotalCalls": 1,
+              "Characters": 57,
+              "FileReads": 0,
+              "UniqueFiles": 0,
+              "DuplicateReads": 0,
+              "LinesRead": 0,
+              "Files": null,
+              "FilesWritten": null,
+              "LinesAdded": 0,
+              "LinesRemoved": 0,
+              "Truncated": 0,
+              "Withheld": 0
+            },
+            "ArchitectureChecks": [
+              {
+                "Kind": "tests",
+                "Step": 1,
+                "Trigger": "run_tests",
+                "Duration": 73562264300,
+                "Violations": null,
+                "Introduced": null,
+                "Existing": 0,
+                "Resolved": 0,
+                "Groups": null,
+                "Error": "",
+                "Tests": 1,
+                "Failed": 0,
+                "Mixed": true
+              }
+            ]
+          },
+          "Started": "2026-11-25T10:37:50.2121662+01:00",
+          "Ended": "2026-11-25T10:39:08.060098+01:00"
+        }
+      ],
+      "Usage": {
+        "InputTokens": 88560,
+        "CachedTokens": 66279,
+        "OutputTokens": 6993
+      },
+      "Started": "2026-11-25T10:34:31.6338156+01:00",
+      "Ended": "2026-11-25T10:39:08.0642579+01:00"
+    }
+  ],
+  "Questions": null,
+  "Arbitrated": false,
+  "Arbitration": null,
+  "OpenQuestions": null,
+  "Problem": "",
+  "Usage": {
+    "InputTokens": 423431,
+    "CachedTokens": 352201,
+    "OutputTokens": 16849
+  },
+  "OwnTestFailures": null
+}

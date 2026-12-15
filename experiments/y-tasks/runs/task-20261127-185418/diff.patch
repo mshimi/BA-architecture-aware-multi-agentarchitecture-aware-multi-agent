@@ -1,0 +1,908 @@
+diff --git a/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
+index 619ed51..2910ee8 100644
+--- a/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
++++ b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
+@@ -3,8 +3,7 @@ package com.example.demo.catalog.internal.application.live;
+ import com.example.demo.catalog.ExcursionBookingCountSource;
+ import com.example.demo.catalog.ExcursionRatingSource;
+ import com.example.demo.catalog.internal.domain.live.SocialProof;
+-import com.example.demo.catalog.internal.domain.live.SocialProofCuration;
+-import com.example.demo.catalog.internal.domain.live.SocialProofCurationRepository;
++import com.example.demo.socialproof.SocialProofCurations;
+ import java.math.BigDecimal;
+ import java.util.UUID;
+ import org.springframework.beans.factory.ObjectProvider;
+@@ -18,7 +17,7 @@ import org.springframework.stereotype.Component;
+  * <p>The real REVIEW figures come from the review module through the {@link ExcursionRatingSource} SPI and
+  * the real BOOKING count from fulfilment through {@link ExcursionBookingCountSource} (both optional — zero
+  * without an implementation, exactly like the seat ledger). The fake flavours come from the excursion's
+- * {@link SocialProofCuration} row, all-zero when nobody curated — read fresh on every (re)compute, which is
++ * curation row in the socialproof module, all-zero when nobody curated — read fresh on every (re)compute, which is
+  * what lets curated figures survive the projection row being re-minted.
+  */
+ @Component
+@@ -26,10 +25,10 @@ public class ExcursionSocialProofProvider {
+ 
+     private final ObjectProvider<ExcursionRatingSource> ratings;
+     private final ObjectProvider<ExcursionBookingCountSource> bookings;
+-    private final SocialProofCurationRepository curations;
++    private final SocialProofCurations curations;
+ 
+     ExcursionSocialProofProvider(ObjectProvider<ExcursionRatingSource> ratings,
+-            ObjectProvider<ExcursionBookingCountSource> bookings, SocialProofCurationRepository curations) {
++            ObjectProvider<ExcursionBookingCountSource> bookings, SocialProofCurations curations) {
+         this.ratings = ratings;
+         this.bookings = bookings;
+         this.curations = curations;
+@@ -39,13 +38,13 @@ public class ExcursionSocialProofProvider {
+     public BookingCounts bookingCounts(UUID excursionId) {
+         ExcursionBookingCountSource source = bookings.getIfAvailable();
+         int real = source == null ? 0 : source.bookingCountFor(excursionId);
+-        int fake = curations.find(excursionId).map(SocialProofCuration::fakeBookingCount).orElse(0);
++        int fake = curations.find(excursionId).map(SocialProofCurations.Curation::fakeBookingCount).orElse(0);
+         return new BookingCounts(real, fake);
+     }
+ 
+     /** The excursion's real and fake review counts plus both average ratings. */
+     public ReviewStats reviewStats(UUID excursionId) {
+-        SocialProofCuration curation = curations.find(excursionId).orElse(null);
++        SocialProofCurations.Curation curation = curations.find(excursionId).orElse(null);
+         int fake = curation == null ? 0 : curation.fakeReviewCount();
+         BigDecimal fakeAverage = curation == null ? null : curation.fakeAverageRating();
+ 
+diff --git a/src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java b/src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java
+deleted file mode 100644
+index ec4173a..0000000
+--- a/src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java
++++ /dev/null
+@@ -1,55 +0,0 @@
+-package com.example.demo.catalog.internal.application.usecases.live;
+-
+-import com.example.demo.catalog.internal.domain.excursion.ExcursionException;
+-import com.example.demo.catalog.internal.domain.excursion.ExcursionRepository;
+-import com.example.demo.catalog.internal.domain.live.SocialProofCuration;
+-import com.example.demo.catalog.internal.domain.live.SocialProofCurationRepository;
+-import com.example.demo.shared.annotations.UseCase;
+-import java.math.BigDecimal;
+-import java.time.Clock;
+-import java.util.UUID;
+-import org.springframework.transaction.annotation.Transactional;
+-
+-/**
+- * Sets an excursion's curated (fake) social-proof figures and recomputes its live projection in the same
+- * transaction — the card shows the new numbers immediately, not at the next price change or nightly sweep.
+- * Upserts the excursion's single {@link SocialProofCuration} row; the recompute is what copies the figures
+- * onto the projection, so the two can never say different things.
+- */
+-@UseCase
+-public class CurateSocialProofUseCase {
+-
+-    private final ExcursionRepository excursions;
+-    private final SocialProofCurationRepository curations;
+-    private final RecalculateUseCase recalculate;
+-    private final Clock clock;
+-
+-    public CurateSocialProofUseCase(ExcursionRepository excursions, SocialProofCurationRepository curations,
+-            RecalculateUseCase recalculate, Clock clock) {
+-        this.excursions = excursions;
+-        this.curations = curations;
+-        this.recalculate = recalculate;
+-        this.clock = clock;
+-    }
+-
+-    /** {@code fakeAverageRating} null clears the curated rating; counts are floors shown on the card. */
+-    public record Command(UUID excursionId, int fakeBookingCount, int fakeReviewCount,
+-            BigDecimal fakeAverageRating, UUID adminId) {
+-    }
+-
+-    @Transactional
+-    public SocialProofCuration execute(Command command) {
+-        excursions.findById(command.excursionId())
+-                .orElseThrow(() -> new ExcursionException.ExcursionNotFound(command.excursionId()));
+-
+-        SocialProofCuration curation = curations.find(command.excursionId())
+-                .orElseGet(() -> SocialProofCuration.forExcursion(command.excursionId()));
+-        curation.curate(command.fakeBookingCount(), command.fakeReviewCount(), command.fakeAverageRating(),
+-                command.adminId(), clock.instant());
+-        SocialProofCuration saved = curations.save(curation);
+-
+-        // Not sellable right now is fine — the recompute is a no-op then, and the next mint reads the store.
+-        recalculate.execute(new RecalculateUseCase.Command(command.excursionId()));
+-        return saved;
+-    }
+-}
+diff --git a/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java b/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java
+deleted file mode 100644
+index 7906128..0000000
+--- a/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java
++++ /dev/null
+@@ -1,97 +0,0 @@
+-package com.example.demo.catalog.internal.domain.live;
+-
+-import jakarta.persistence.Column;
+-import jakarta.persistence.Entity;
+-import jakarta.persistence.Id;
+-import jakarta.persistence.Table;
+-import java.math.BigDecimal;
+-import java.time.Instant;
+-import java.util.UUID;
+-import lombok.AccessLevel;
+-import lombok.NoArgsConstructor;
+-
+-/**
+- * The curated (fake) social-proof figures an admin set for one excursion — the durable source the live
+- * projection re-reads on every recompute. Keyed by the excursion id, NOT stored on {@link LiveExcursion}:
+- * a recompute re-mints that row, so figures living only there were lost on the next price change — the
+- * motivating bug behind this table.
+- *
+- * <p>The curated figures are a display floor, not a lie about the real ones: {@link SocialProof} keeps
+- * both flavours side by side, the real columns stay auditable, and the display rules decide what shows.
+- */
+-@Entity
+-@Table(name = "excursion_social_proof_curation")
+-@NoArgsConstructor(access = AccessLevel.PROTECTED)
+-public class SocialProofCuration {
+-
+-    @Id
+-    @Column(name = "excursion_id")
+-    private UUID excursionId;
+-
+-    @Column(name = "fake_booking_count", nullable = false)
+-    private int fakeBookingCount;
+-
+-    @Column(name = "fake_review_count", nullable = false)
+-    private int fakeReviewCount;
+-
+-    /** Null means no curated rating — the card shows the real one or nothing. */
+-    @Column(name = "fake_average_rating")
+-    private BigDecimal fakeAverageRating;
+-
+-    @Column(name = "updated_at", nullable = false)
+-    private Instant updatedAt;
+-
+-    /** The admin who last set the figures — fudged numbers deserve a name next to them. */
+-    @Column(name = "updated_by")
+-    private UUID updatedBy;
+-
+-    private SocialProofCuration(UUID excursionId) {
+-        this.excursionId = excursionId;
+-    }
+-
+-    /** A fresh curation row for the excursion; call {@link #curate} to give it figures. */
+-    public static SocialProofCuration forExcursion(UUID excursionId) {
+-        return new SocialProofCuration(excursionId);
+-    }
+-
+-    /** Set the curated figures. Counts must be ≥ 0; the rating, when given, must read like one (0–5). */
+-    public void curate(int fakeBookingCount, int fakeReviewCount, BigDecimal fakeAverageRating,
+-            UUID updatedBy, Instant at) {
+-        if (fakeBookingCount < 0 || fakeReviewCount < 0) {
+-            throw new IllegalArgumentException("curated counts cannot be negative");
+-        }
+-        if (fakeAverageRating != null
+-                && (fakeAverageRating.signum() < 0 || fakeAverageRating.compareTo(BigDecimal.valueOf(5)) > 0)) {
+-            throw new IllegalArgumentException("curated average rating must be between 0 and 5");
+-        }
+-        this.fakeBookingCount = fakeBookingCount;
+-        this.fakeReviewCount = fakeReviewCount;
+-        this.fakeAverageRating = fakeAverageRating;
+-        this.updatedBy = updatedBy;
+-        this.updatedAt = at;
+-    }
+-
+-    public UUID excursionId() {
+-        return excursionId;
+-    }
+-
+-    public int fakeBookingCount() {
+-        return fakeBookingCount;
+-    }
+-
+-    public int fakeReviewCount() {
+-        return fakeReviewCount;
+-    }
+-
+-    public BigDecimal fakeAverageRating() {
+-        return fakeAverageRating;
+-    }
+-
+-    public Instant updatedAt() {
+-        return updatedAt;
+-    }
+-
+-    public UUID updatedBy() {
+-        return updatedBy;
+-    }
+-}
+diff --git a/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCurationRepository.java b/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCurationRepository.java
+deleted file mode 100644
+index a9c1b39..0000000
+--- a/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCurationRepository.java
++++ /dev/null
+@@ -1,16 +0,0 @@
+-package com.example.demo.catalog.internal.domain.live;
+-
+-import java.util.Optional;
+-import java.util.UUID;
+-
+-/**
+- * Persistence port for {@link SocialProofCuration} — one row per curated excursion, none for the rest
+- * (the provider treats an absent row as all-zero curation). Implemented over JPA in
+- * {@code internal.infrastructure.live}.
+- */
+-public interface SocialProofCurationRepository {
+-
+-    SocialProofCuration save(SocialProofCuration curation);
+-
+-    Optional<SocialProofCuration> find(UUID excursionId);
+-}
+diff --git a/src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationJpaRepository.java b/src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationJpaRepository.java
+deleted file mode 100644
+index 27cb033..0000000
+--- a/src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationJpaRepository.java
++++ /dev/null
+@@ -1,9 +0,0 @@
+-package com.example.demo.catalog.internal.infrastructure.live;
+-
+-import com.example.demo.catalog.internal.domain.live.SocialProofCuration;
+-import java.util.UUID;
+-import org.springframework.data.jpa.repository.JpaRepository;
+-
+-/** Spring Data backing store for {@link SocialProofCuration} — used only by its adapter. */
+-interface SocialProofCurationJpaRepository extends JpaRepository<SocialProofCuration, UUID> {
+-}
+diff --git a/src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationRepositoryAdapter.java b/src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationRepositoryAdapter.java
+deleted file mode 100644
+index c265124..0000000
+--- a/src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationRepositoryAdapter.java
++++ /dev/null
+@@ -1,28 +0,0 @@
+-package com.example.demo.catalog.internal.infrastructure.live;
+-
+-import com.example.demo.catalog.internal.domain.live.SocialProofCuration;
+-import com.example.demo.catalog.internal.domain.live.SocialProofCurationRepository;
+-import java.util.Optional;
+-import java.util.UUID;
+-import org.springframework.stereotype.Repository;
+-
+-/** {@link SocialProofCurationRepository} over Spring Data JPA — the excursion id is the primary key. */
+-@Repository
+-class SocialProofCurationRepositoryAdapter implements SocialProofCurationRepository {
+-
+-    private final SocialProofCurationJpaRepository jpa;
+-
+-    SocialProofCurationRepositoryAdapter(SocialProofCurationJpaRepository jpa) {
+-        this.jpa = jpa;
+-    }
+-
+-    @Override
+-    public SocialProofCuration save(SocialProofCuration curation) {
+-        return jpa.save(curation);
+-    }
+-
+-    @Override
+-    public Optional<SocialProofCuration> find(UUID excursionId) {
+-        return jpa.findById(excursionId);
+-    }
+-}
+diff --git a/src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java b/src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java
+deleted file mode 100644
+index ad435b0..0000000
+--- a/src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java
++++ /dev/null
+@@ -1,74 +0,0 @@
+-package com.example.demo.catalog.internal.web.admin;
+-
+-import com.example.demo.catalog.internal.application.usecases.live.CurateSocialProofUseCase;
+-import com.example.demo.catalog.internal.domain.live.SocialProofCuration;
+-import com.example.demo.catalog.internal.domain.live.SocialProofCurationRepository;
+-import com.example.demo.security.CurrentAdmin;
+-import com.example.demo.security.UserRole;
+-import jakarta.validation.Valid;
+-import jakarta.validation.constraints.DecimalMax;
+-import jakarta.validation.constraints.DecimalMin;
+-import jakarta.validation.constraints.Min;
+-import java.math.BigDecimal;
+-import java.time.Instant;
+-import java.util.UUID;
+-import org.springframework.web.bind.annotation.GetMapping;
+-import org.springframework.web.bind.annotation.PathVariable;
+-import org.springframework.web.bind.annotation.PutMapping;
+-import org.springframework.web.bind.annotation.RequestBody;
+-import org.springframework.web.bind.annotation.RequestMapping;
+-import org.springframework.web.bind.annotation.RestController;
+-
+-/**
+- * The curated social-proof figures ({@code /api/admin/excursions/{id}/social-proof}; ROLE_ADMIN via the
+- * global admin rule). GET serves the excursion's curation (zeroes when nobody curated); PUT upserts it and
+- * recomputes the live projection in the same transaction, so the storefront card moves immediately. The
+- * REAL figures are not editable here or anywhere — they come from fulfilment and review, and stay auditable
+- * next to whatever is curated.
+- */
+-@RestController
+-@RequestMapping("/api/admin/excursions/{id}/social-proof")
+-class SocialProofAdminController {
+-
+-    private final SocialProofCurationRepository curations;
+-    private final CurateSocialProofUseCase curate;
+-
+-    SocialProofAdminController(SocialProofCurationRepository curations, CurateSocialProofUseCase curate) {
+-        this.curations = curations;
+-        this.curate = curate;
+-    }
+-
+-    @GetMapping
+-    CurationView get(@PathVariable UUID id) {
+-        return curations.find(id).map(CurationView::of).orElseGet(() -> CurationView.empty(id));
+-    }
+-
+-    @PutMapping
+-    CurationView put(@PathVariable UUID id, @Valid @RequestBody CurateRequest request,
+-            @CurrentAdmin UserRole.AdminRole admin) {
+-        return CurationView.of(curate.execute(new CurateSocialProofUseCase.Command(
+-                id, request.fakeBookingCount(), request.fakeReviewCount(), request.fakeAverageRating(),
+-                admin.id())));
+-    }
+-
+-    /** {@code fakeAverageRating} may be null — that clears the curated rating. */
+-    record CurateRequest(
+-            @Min(0) int fakeBookingCount,
+-            @Min(0) int fakeReviewCount,
+-            @DecimalMin("0.0") @DecimalMax("5.0") BigDecimal fakeAverageRating) {
+-    }
+-
+-    record CurationView(UUID excursionId, int fakeBookingCount, int fakeReviewCount,
+-            BigDecimal fakeAverageRating, Instant updatedAt, UUID updatedBy) {
+-
+-        static CurationView of(SocialProofCuration curation) {
+-            return new CurationView(curation.excursionId(), curation.fakeBookingCount(),
+-                    curation.fakeReviewCount(), curation.fakeAverageRating(), curation.updatedAt(),
+-                    curation.updatedBy());
+-        }
+-
+-        static CurationView empty(UUID excursionId) {
+-            return new CurationView(excursionId, 0, 0, null, null, null);
+-        }
+-    }
+-}
+diff --git a/src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java b/src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java
+index de97439..786d846 100644
+--- a/src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java
++++ b/src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java
+@@ -7,7 +7,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+ 
+ import com.example.demo.catalog.internal.application.live.LiveExcursionFactory;
+-import com.example.demo.catalog.internal.application.usecases.live.CurateSocialProofUseCase;
+ import com.example.demo.catalog.internal.domain.excursion.Excursion;
+ import com.example.demo.catalog.internal.domain.excursion.ExcursionType;
+ import com.example.demo.catalog.internal.domain.excursion.SupplierInfo;
+@@ -20,6 +19,7 @@ import com.example.demo.security.TokenService;
+ import com.example.demo.shared.domain.i18n.Translated;
+ import com.example.demo.shared.domain.money.Currency;
+ import com.example.demo.shared.inputs.Email;
++import com.example.demo.socialproof.internal.application.CurateSocialProofUseCase;
+ import jakarta.persistence.EntityManager;
+ import jakarta.servlet.http.Cookie;
+ import java.math.BigDecimal;
+diff --git a/src/main/java/com/example/demo/catalog/internal/application/live/CatalogCuratableExcursions.java b/src/main/java/com/example/demo/catalog/internal/application/live/CatalogCuratableExcursions.java
+new file mode 100644
+index 0000000..02d27f4
+--- /dev/null
++++ b/src/main/java/com/example/demo/catalog/internal/application/live/CatalogCuratableExcursions.java
+@@ -0,0 +1,33 @@
++package com.example.demo.catalog.internal.application.live;
++
++import com.example.demo.catalog.internal.application.usecases.live.RecalculateUseCase;
++import com.example.demo.catalog.internal.domain.excursion.ExcursionRepository;
++import com.example.demo.socialproof.CuratableExcursions;
++import java.util.UUID;
++import org.springframework.stereotype.Component;
++
++/**
++ * Catalog's implementation of socialproof's {@link CuratableExcursions} port: existence is read from the excursion
++ * store, and the recompute runs through {@link RecalculateUseCase} inside the caller's transaction.
++ */
++@Component
++class CatalogCuratableExcursions implements CuratableExcursions {
++
++    private final ExcursionRepository excursions;
++    private final RecalculateUseCase recalculate;
++
++    CatalogCuratableExcursions(ExcursionRepository excursions, RecalculateUseCase recalculate) {
++        this.excursions = excursions;
++        this.recalculate = recalculate;
++    }
++
++    @Override
++    public boolean exists(UUID excursionId) {
++        return excursions.findById(excursionId).isPresent();
++    }
++
++    @Override
++    public void recalculate(UUID excursionId) {
++        recalculate.execute(new RecalculateUseCase.Command(excursionId));
++    }
++}
+diff --git a/src/main/java/com/example/demo/socialproof/CuratableExcursions.java b/src/main/java/com/example/demo/socialproof/CuratableExcursions.java
+new file mode 100644
+index 0000000..0c817d4
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/CuratableExcursions.java
+@@ -0,0 +1,17 @@
++package com.example.demo.socialproof;
++
++import java.util.UUID;
++
++/**
++ * Inbound SPI: what this module needs from the catalog to curate an excursion — whether it exists, and a recompute
++ * of its live card so the new figures show at once. Declared here and implemented by {@code catalog}, because
++ * catalog depends on this module for the read port and the reverse import would close a module cycle.
++ */
++public interface CuratableExcursions {
++
++    /** Whether an excursion with this id exists, in whatever publication state. */
++    boolean exists(UUID excursionId);
++
++    /** Recompute the excursion's live projection from its current commercials, in the caller's transaction. */
++    void recalculate(UUID excursionId);
++}
+diff --git a/src/main/java/com/example/demo/socialproof/SocialProofCurations.java b/src/main/java/com/example/demo/socialproof/SocialProofCurations.java
+new file mode 100644
+index 0000000..f4816aa
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/SocialProofCurations.java
+@@ -0,0 +1,18 @@
++package com.example.demo.socialproof;
++
++import java.math.BigDecimal;
++import java.util.Optional;
++import java.util.UUID;
++
++/**
++ * Read port: the curated (fake) social-proof figures of one excursion, empty when nobody curated it. Implemented
++ * inside this module over the curation store and read fresh on every recompute.
++ */
++public interface SocialProofCurations {
++
++    Optional<Curation> find(UUID excursionId);
++
++    /** The curated figures: the counts are display floors, the rating is null when no rating is curated. */
++    record Curation(int fakeBookingCount, int fakeReviewCount, BigDecimal fakeAverageRating) {
++    }
++}
+diff --git a/src/main/java/com/example/demo/socialproof/internal/application/CurateSocialProofUseCase.java b/src/main/java/com/example/demo/socialproof/internal/application/CurateSocialProofUseCase.java
+new file mode 100644
+index 0000000..9a165d5
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/internal/application/CurateSocialProofUseCase.java
+@@ -0,0 +1,54 @@
++package com.example.demo.socialproof.internal.application;
++
++import com.example.demo.shared.annotations.UseCase;
++import com.example.demo.socialproof.CuratableExcursions;
++import com.example.demo.socialproof.internal.domain.SocialProofCuration;
++import com.example.demo.socialproof.internal.domain.SocialProofCurationRepository;
++import com.example.demo.socialproof.internal.domain.SocialProofException;
++import java.math.BigDecimal;
++import java.time.Clock;
++import java.util.UUID;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * Sets an excursion's curated (fake) social-proof figures and recomputes its live projection in the same
++ * transaction — the card shows the new numbers immediately, not at the next price change or nightly sweep.
++ * Upserts the excursion's single {@link SocialProofCuration} row; the recompute is what copies the figures
++ * onto the projection, so the two can never say different things.
++ */
++@UseCase
++public class CurateSocialProofUseCase {
++
++    private final CuratableExcursions excursions;
++    private final SocialProofCurationRepository curations;
++    private final Clock clock;
++
++    public CurateSocialProofUseCase(CuratableExcursions excursions, SocialProofCurationRepository curations,
++            Clock clock) {
++        this.excursions = excursions;
++        this.curations = curations;
++        this.clock = clock;
++    }
++
++    /** {@code fakeAverageRating} null clears the curated rating; counts are floors shown on the card. */
++    public record Command(UUID excursionId, int fakeBookingCount, int fakeReviewCount,
++            BigDecimal fakeAverageRating, UUID adminId) {
++    }
++
++    @Transactional
++    public SocialProofCuration execute(Command command) {
++        if (!excursions.exists(command.excursionId())) {
++            throw new SocialProofException.ExcursionNotFound(command.excursionId());
++        }
++
++        SocialProofCuration curation = curations.find(command.excursionId())
++                .orElseGet(() -> SocialProofCuration.forExcursion(command.excursionId()));
++        curation.curate(command.fakeBookingCount(), command.fakeReviewCount(), command.fakeAverageRating(),
++                command.adminId(), clock.instant());
++        SocialProofCuration saved = curations.save(curation);
++
++        // Not sellable right now is fine — the recompute is a no-op then, and the next mint reads the store.
++        excursions.recalculate(command.excursionId());
++        return saved;
++    }
++}
+diff --git a/src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCuration.java b/src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCuration.java
+new file mode 100644
+index 0000000..056bf74
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCuration.java
+@@ -0,0 +1,97 @@
++package com.example.demo.socialproof.internal.domain;
++
++import jakarta.persistence.Column;
++import jakarta.persistence.Entity;
++import jakarta.persistence.Id;
++import jakarta.persistence.Table;
++import java.math.BigDecimal;
++import java.time.Instant;
++import java.util.UUID;
++import lombok.AccessLevel;
++import lombok.NoArgsConstructor;
++
++/**
++ * The curated (fake) social-proof figures an admin set for one excursion — the durable source the live
++ * projection re-reads on every recompute. Keyed by the excursion id, NOT stored on {@code LiveExcursion}:
++ * a recompute re-mints that row, so figures living only there were lost on the next price change — the
++ * motivating bug behind this table.
++ *
++ * <p>The curated figures are a display floor, not a lie about the real ones: {@code SocialProof} keeps
++ * both flavours side by side, the real columns stay auditable, and the display rules decide what shows.
++ */
++@Entity
++@Table(name = "excursion_social_proof_curation")
++@NoArgsConstructor(access = AccessLevel.PROTECTED)
++public class SocialProofCuration {
++
++    @Id
++    @Column(name = "excursion_id")
++    private UUID excursionId;
++
++    @Column(name = "fake_booking_count", nullable = false)
++    private int fakeBookingCount;
++
++    @Column(name = "fake_review_count", nullable = false)
++    private int fakeReviewCount;
++
++    /** Null means no curated rating — the card shows the real one or nothing. */
++    @Column(name = "fake_average_rating")
++    private BigDecimal fakeAverageRating;
++
++    @Column(name = "updated_at", nullable = false)
++    private Instant updatedAt;
++
++    /** The admin who last set the figures — fudged numbers deserve a name next to them. */
++    @Column(name = "updated_by")
++    private UUID updatedBy;
++
++    private SocialProofCuration(UUID excursionId) {
++        this.excursionId = excursionId;
++    }
++
++    /** A fresh curation row for the excursion; call {@link #curate} to give it figures. */
++    public static SocialProofCuration forExcursion(UUID excursionId) {
++        return new SocialProofCuration(excursionId);
++    }
++
++    /** Set the curated figures. Counts must be ≥ 0; the rating, when given, must read like one (0–5). */
++    public void curate(int fakeBookingCount, int fakeReviewCount, BigDecimal fakeAverageRating,
++            UUID updatedBy, Instant at) {
++        if (fakeBookingCount < 0 || fakeReviewCount < 0) {
++            throw new IllegalArgumentException("curated counts cannot be negative");
++        }
++        if (fakeAverageRating != null
++                && (fakeAverageRating.signum() < 0 || fakeAverageRating.compareTo(BigDecimal.valueOf(5)) > 0)) {
++            throw new IllegalArgumentException("curated average rating must be between 0 and 5");
++        }
++        this.fakeBookingCount = fakeBookingCount;
++        this.fakeReviewCount = fakeReviewCount;
++        this.fakeAverageRating = fakeAverageRating;
++        this.updatedBy = updatedBy;
++        this.updatedAt = at;
++    }
++
++    public UUID excursionId() {
++        return excursionId;
++    }
++
++    public int fakeBookingCount() {
++        return fakeBookingCount;
++    }
++
++    public int fakeReviewCount() {
++        return fakeReviewCount;
++    }
++
++    public BigDecimal fakeAverageRating() {
++        return fakeAverageRating;
++    }
++
++    public Instant updatedAt() {
++        return updatedAt;
++    }
++
++    public UUID updatedBy() {
++        return updatedBy;
++    }
++}
+diff --git a/src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCurationRepository.java b/src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCurationRepository.java
+new file mode 100644
+index 0000000..d90125c
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCurationRepository.java
+@@ -0,0 +1,16 @@
++package com.example.demo.socialproof.internal.domain;
++
++import java.util.Optional;
++import java.util.UUID;
++
++/**
++ * Persistence port for {@link SocialProofCuration} — one row per curated excursion, none for the rest
++ * (the provider treats an absent row as all-zero curation). Implemented over JPA in
++ * {@code internal.infrastructure}.
++ */
++public interface SocialProofCurationRepository {
++
++    SocialProofCuration save(SocialProofCuration curation);
++
++    Optional<SocialProofCuration> find(UUID excursionId);
++}
+diff --git a/src/main/java/com/example/demo/socialproof/internal/domain/SocialProofException.java b/src/main/java/com/example/demo/socialproof/internal/domain/SocialProofException.java
+new file mode 100644
+index 0000000..f8f0b96
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/internal/domain/SocialProofException.java
+@@ -0,0 +1,20 @@
++package com.example.demo.socialproof.internal.domain;
++
++import java.util.UUID;
++
++/**
++ * The failures socialproof raises itself. Mapped to HTTP by the module's web advice.
++ */
++public abstract sealed class SocialProofException extends RuntimeException {
++
++    protected SocialProofException(String message) {
++        super(message);
++    }
++
++    /** No excursion exists with the given id. */
++    public static final class ExcursionNotFound extends SocialProofException {
++        public ExcursionNotFound(UUID id) {
++            super("Excursion not found: " + id);
++        }
++    }
++}
+diff --git a/src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationJpaRepository.java b/src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationJpaRepository.java
+new file mode 100644
+index 0000000..cfaad11
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationJpaRepository.java
+@@ -0,0 +1,9 @@
++package com.example.demo.socialproof.internal.infrastructure;
++
++import com.example.demo.socialproof.internal.domain.SocialProofCuration;
++import java.util.UUID;
++import org.springframework.data.jpa.repository.JpaRepository;
++
++/** Spring Data backing store for {@link SocialProofCuration} — used only by its adapter. */
++interface SocialProofCurationJpaRepository extends JpaRepository<SocialProofCuration, UUID> {
++}
+diff --git a/src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationReader.java b/src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationReader.java
+new file mode 100644
+index 0000000..032a96f
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationReader.java
+@@ -0,0 +1,24 @@
++package com.example.demo.socialproof.internal.infrastructure;
++
++import com.example.demo.socialproof.SocialProofCurations;
++import com.example.demo.socialproof.internal.domain.SocialProofCurationRepository;
++import java.util.Optional;
++import java.util.UUID;
++import org.springframework.stereotype.Component;
++
++/** {@link SocialProofCurations} over the curation store — the read port catalog assembles the live card through. */
++@Component
++class SocialProofCurationReader implements SocialProofCurations {
++
++    private final SocialProofCurationRepository curations;
++
++    SocialProofCurationReader(SocialProofCurationRepository curations) {
++        this.curations = curations;
++    }
++
++    @Override
++    public Optional<Curation> find(UUID excursionId) {
++        return curations.find(excursionId)
++                .map(c -> new Curation(c.fakeBookingCount(), c.fakeReviewCount(), c.fakeAverageRating()));
++    }
++}
+diff --git a/src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationRepositoryAdapter.java b/src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationRepositoryAdapter.java
+new file mode 100644
+index 0000000..3cfe555
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationRepositoryAdapter.java
+@@ -0,0 +1,28 @@
++package com.example.demo.socialproof.internal.infrastructure;
++
++import com.example.demo.socialproof.internal.domain.SocialProofCuration;
++import com.example.demo.socialproof.internal.domain.SocialProofCurationRepository;
++import java.util.Optional;
++import java.util.UUID;
++import org.springframework.stereotype.Repository;
++
++/** {@link SocialProofCurationRepository} over Spring Data JPA — the excursion id is the primary key. */
++@Repository
++class SocialProofCurationRepositoryAdapter implements SocialProofCurationRepository {
++
++    private final SocialProofCurationJpaRepository jpa;
++
++    SocialProofCurationRepositoryAdapter(SocialProofCurationJpaRepository jpa) {
++        this.jpa = jpa;
++    }
++
++    @Override
++    public SocialProofCuration save(SocialProofCuration curation) {
++        return jpa.save(curation);
++    }
++
++    @Override
++    public Optional<SocialProofCuration> find(UUID excursionId) {
++        return jpa.findById(excursionId);
++    }
++}
+diff --git a/src/main/java/com/example/demo/socialproof/internal/web/SocialProofAdminController.java b/src/main/java/com/example/demo/socialproof/internal/web/SocialProofAdminController.java
+new file mode 100644
+index 0000000..153be2b
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/internal/web/SocialProofAdminController.java
+@@ -0,0 +1,74 @@
++package com.example.demo.socialproof.internal.web;
++
++import com.example.demo.security.CurrentAdmin;
++import com.example.demo.security.UserRole;
++import com.example.demo.socialproof.internal.application.CurateSocialProofUseCase;
++import com.example.demo.socialproof.internal.domain.SocialProofCuration;
++import com.example.demo.socialproof.internal.domain.SocialProofCurationRepository;
++import jakarta.validation.Valid;
++import jakarta.validation.constraints.DecimalMax;
++import jakarta.validation.constraints.DecimalMin;
++import jakarta.validation.constraints.Min;
++import java.math.BigDecimal;
++import java.time.Instant;
++import java.util.UUID;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.PutMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * The curated social-proof figures ({@code /api/admin/excursions/{id}/social-proof}; ROLE_ADMIN via the
++ * global admin rule). GET serves the excursion's curation (zeroes when nobody curated); PUT upserts it and
++ * recomputes the live projection in the same transaction, so the storefront card moves immediately. The
++ * REAL figures are not editable here or anywhere — they come from fulfilment and review, and stay auditable
++ * next to whatever is curated.
++ */
++@RestController
++@RequestMapping("/api/admin/excursions/{id}/social-proof")
++class SocialProofAdminController {
++
++    private final SocialProofCurationRepository curations;
++    private final CurateSocialProofUseCase curate;
++
++    SocialProofAdminController(SocialProofCurationRepository curations, CurateSocialProofUseCase curate) {
++        this.curations = curations;
++        this.curate = curate;
++    }
++
++    @GetMapping
++    CurationView get(@PathVariable UUID id) {
++        return curations.find(id).map(CurationView::of).orElseGet(() -> CurationView.empty(id));
++    }
++
++    @PutMapping
++    CurationView put(@PathVariable UUID id, @Valid @RequestBody CurateRequest request,
++            @CurrentAdmin UserRole.AdminRole admin) {
++        return CurationView.of(curate.execute(new CurateSocialProofUseCase.Command(
++                id, request.fakeBookingCount(), request.fakeReviewCount(), request.fakeAverageRating(),
++                admin.id())));
++    }
++
++    /** {@code fakeAverageRating} may be null — that clears the curated rating. */
++    record CurateRequest(
++            @Min(0) int fakeBookingCount,
++            @Min(0) int fakeReviewCount,
++            @DecimalMin("0.0") @DecimalMax("5.0") BigDecimal fakeAverageRating) {
++    }
++
++    record CurationView(UUID excursionId, int fakeBookingCount, int fakeReviewCount,
++            BigDecimal fakeAverageRating, Instant updatedAt, UUID updatedBy) {
++
++        static CurationView of(SocialProofCuration curation) {
++            return new CurationView(curation.excursionId(), curation.fakeBookingCount(),
++                    curation.fakeReviewCount(), curation.fakeAverageRating(), curation.updatedAt(),
++                    curation.updatedBy());
++        }
++
++        static CurationView empty(UUID excursionId) {
++            return new CurationView(excursionId, 0, 0, null, null, null);
++        }
++    }
++}
+diff --git a/src/main/java/com/example/demo/socialproof/internal/web/SocialProofExceptionAdvice.java b/src/main/java/com/example/demo/socialproof/internal/web/SocialProofExceptionAdvice.java
+new file mode 100644
+index 0000000..cb765de
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/internal/web/SocialProofExceptionAdvice.java
+@@ -0,0 +1,30 @@
++package com.example.demo.socialproof.internal.web;
++
++import com.example.demo.shared.web.ApiProblem;
++import com.example.demo.socialproof.internal.domain.SocialProofException;
++import org.springframework.core.Ordered;
++import org.springframework.core.annotation.Order;
++import org.springframework.http.HttpStatus;
++import org.springframework.http.ProblemDetail;
++import org.springframework.http.ResponseEntity;
++import org.springframework.web.bind.annotation.ExceptionHandler;
++import org.springframework.web.bind.annotation.RestControllerAdvice;
++
++/**
++ * Maps this module's thrown {@link SocialProofException} from its web endpoints to HTTP: an unknown excursion →
++ * {@code 404} with the {@code ExcursionNotFound} code, the same body the catalog advice produced before the curation
++ * moved here. Scoped to this module's web package.
++ */
++// ahead of shared/web ApiErrorAdvice: its catch-all would otherwise win this module's failures
++@Order(Ordered.HIGHEST_PRECEDENCE)
++@RestControllerAdvice(basePackages = "com.example.demo.socialproof.internal.web")
++class SocialProofExceptionAdvice {
++
++    @ExceptionHandler(SocialProofException.class)
++    ResponseEntity<ProblemDetail> onSocialProofError(SocialProofException ex) {
++        HttpStatus status = switch (ex) {
++            case SocialProofException.ExcursionNotFound ignored -> HttpStatus.NOT_FOUND;
++        };
++        return ApiProblem.response(status, ex);
++    }
++}
+diff --git a/src/main/java/com/example/demo/socialproof/package-info.java b/src/main/java/com/example/demo/socialproof/package-info.java
+new file mode 100644
+index 0000000..a046a20
+--- /dev/null
++++ b/src/main/java/com/example/demo/socialproof/package-info.java
+@@ -0,0 +1,23 @@
++/**
++ * The {@code socialproof} module: the admin-curated ("fake") social-proof figures an excursion's storefront card
++ * shows — the booking and review counts to floor, and the average rating to display — and the admin endpoint that
++ * sets them.
++ *
++ * <p>Curation is durable in its own table, keyed by the excursion id, and re-read on every recompute of the live
++ * projection. Setting it recomputes the excursion's live card in the same transaction, so the storefront shows the
++ * new numbers immediately.
++ *
++ * <p><strong>Public API</strong> — two types in this package, nothing else:
++ *
++ * <ul>
++ *   <li>{@link com.example.demo.socialproof.SocialProofCurations} — the read port {@code catalog} assembles the live
++ *       card's social proof through, returning the curated figures of one excursion.</li>
++ *   <li>{@link com.example.demo.socialproof.CuratableExcursions} — the port this module <em>consumes</em> to check that
++ *       an excursion exists and to recompute its live card; implemented by {@code catalog}.</li>
++ * </ul>
++ *
++ * <p>The port is declared here and implemented by catalog, because catalog already depends on this module for the
++ * read port and the reverse import would close a module cycle — the same inversion as {@code markup}'s
++ * {@link com.example.demo.markup.ExcursionTitleSource}.
++ */
++package com.example.demo.socialproof;

@@ -1,0 +1,418 @@
+diff --git a/src/main/java/com/example/demo/fulfilment/BookingReviewFacts.java b/src/main/java/com/example/demo/fulfilment/BookingReviewFacts.java
+deleted file mode 100644
+index fdd1f99..0000000
+--- a/src/main/java/com/example/demo/fulfilment/BookingReviewFacts.java
++++ /dev/null
+@@ -1,53 +0,0 @@
+-package com.example.demo.fulfilment;
+-
+-import com.example.demo.geography.LocationType;
+-import java.util.List;
+-import java.util.Optional;
+-import java.util.UUID;
+-
+-/**
+- * Small read port for the review module: what fulfilment knows about a booking that a review needs before it
+- * can be opened — whether the trip actually ran, and the subject frozen on it. Same shape of seam as
+- * {@code catalog.ExcursionReviewFacts}; a one-directional dependency {@code review → fulfilment}, like
+- * finance's use of {@link FulfilmentGateway}. An implementation lives under {@code internal/queries}.
+- */
+-public interface BookingReviewFacts {
+-
+-    /**
+-     * Empty for an unknown reference, a booking not owned by this customer, or a non-excursion booking —
+-     * deliberately indistinguishable, so a caller can never probe another customer's bookings.
+-     */
+-    Optional<ExcursionSubject> excursionSubject(String bookingReference, UUID customerId);
+-
+-    /**
+-     * The excursion trip as a review subject. {@code completed} is the customer-state verdict — only a
+-     * completed trip is reviewable. {@code supplierId} may be null (never assigned); the caller treats that
+-     * as not reviewable, since a review demands someone to be reviewed.
+-     */
+-    record ExcursionSubject(boolean completed, UUID excursionId, String excursionSlug, UUID supplierId) {
+-    }
+-
+-    /**
+-     * Empty for an unknown reference, a booking not owned by this customer, or a non-transfer booking —
+-     * the same deliberate indistinguishability as {@link #excursionSubject}.
+-     */
+-    Optional<TransferSubject> transferSubject(String bookingReference, UUID customerId);
+-
+-    /** Every leg the booking has ever held, completed or not, in {@code legIndex} order. */
+-    record TransferSubject(List<TransferLeg> legs) {
+-    }
+-
+-    /**
+-     * One ride as a review subject. {@code legIndex} is the ride's position in the booking's append-only
+-     * ride list — stable forever, which is what the review module's {@code (reference, leg)} uniqueness
+-     * keys on. {@code tripId} is the catalog transfer trip, {@code supplierId} is per-ride (a round trip
+-     * may run on two suppliers). The place types are the public {@code geography} enum, mapped by name
+-     * from the frozen snapshot — a name geography no longer knows folds to null, which downstream treats
+-     * as "route never captured" (general review points only). {@code vehicleId} is null today: the frozen
+-     * vehicle snapshot carries no id yet; the seam carries the field so closing that gap touches only
+-     * this module.
+-     */
+-    record TransferLeg(int legIndex, boolean completed, UUID rideId, UUID tripId, UUID supplierId,
+-            LocationType fromType, LocationType toType, UUID vehicleId) {
+-    }
+-}
+diff --git a/src/main/java/com/example/demo/fulfilment/internal/application/FulfilmentGatewayImpl.java b/src/main/java/com/example/demo/fulfilment/internal/application/FulfilmentGatewayImpl.java
+index 6c13eb6..7243c68 100644
+--- a/src/main/java/com/example/demo/fulfilment/internal/application/FulfilmentGatewayImpl.java
++++ b/src/main/java/com/example/demo/fulfilment/internal/application/FulfilmentGatewayImpl.java
+@@ -5,6 +5,7 @@ import com.example.demo.fulfilment.FulfilmentGateway;
+ import com.example.demo.fulfilment.internal.domain.agreement.Booking;
+ import com.example.demo.fulfilment.internal.domain.agreement.BookingRepository;
+ import com.example.demo.fulfilment.internal.domain.excursion.ExcursionBooking;
++import com.example.demo.review.ExcursionReviewRecorder;
+ import java.time.Clock;
+ import java.util.UUID;
+ import org.springframework.stereotype.Component;
+@@ -18,7 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
+  * row is the truth and a mismatch here must never fail the customer's submit.
+  */
+ @Component
+-class FulfilmentGatewayImpl implements FulfilmentGateway {
++class FulfilmentGatewayImpl implements FulfilmentGateway, ExcursionReviewRecorder {
+ 
+     private final BookingRepository bookings;
+     private final Clock clock;
+diff --git a/src/main/java/com/example/demo/fulfilment/internal/queries/review/BookingReviewFactsReader.java b/src/main/java/com/example/demo/fulfilment/internal/queries/review/BookingReviewFactsReader.java
+index 17f3717..eef65ac 100644
+--- a/src/main/java/com/example/demo/fulfilment/internal/queries/review/BookingReviewFactsReader.java
++++ b/src/main/java/com/example/demo/fulfilment/internal/queries/review/BookingReviewFactsReader.java
+@@ -1,6 +1,5 @@
+ package com.example.demo.fulfilment.internal.queries.review;
+ 
+-import com.example.demo.fulfilment.BookingReviewFacts;
+ import com.example.demo.fulfilment.internal.domain.agreement.BookingRepository;
+ import com.example.demo.fulfilment.internal.domain.excursion.ExcursionBooking;
+ import com.example.demo.fulfilment.internal.domain.excursion.Trip;
+@@ -9,6 +8,7 @@ import com.example.demo.fulfilment.internal.domain.service.Place;
+ import com.example.demo.fulfilment.internal.domain.transfer.Ride;
+ import com.example.demo.fulfilment.internal.domain.transfer.TransferBooking;
+ import com.example.demo.geography.LocationType;
++import com.example.demo.review.BookingReviewFacts;
+ import com.example.demo.shared.annotations.Queries;
+ import java.util.List;
+ import java.util.Objects;
+diff --git a/src/main/java/com/example/demo/fulfilment/package-info.java b/src/main/java/com/example/demo/fulfilment/package-info.java
+index e8dcff0..c882e85 100644
+--- a/src/main/java/com/example/demo/fulfilment/package-info.java
++++ b/src/main/java/com/example/demo/fulfilment/package-info.java
+@@ -25,7 +25,7 @@
+  *       cancellation settlement, no-show waiver, compensation), {@code credit} (cancellation refunds to store
+  *       credit) and {@code email} (the booking confirmation off {@code BookingCreated}, the review invitation
+  *       off {@code TripEvent.TripCompleted}). {@code review} deliberately does not listen: it PULLS through
+- *       {@link com.example.demo.fulfilment.BookingReviewFacts} when the customer opens their review page (a
++ *       {@link com.example.demo.review.BookingReviewFacts} when the customer opens their review page (a
+  *       completed trip is what makes a booking reviewable), and stamps the submitted total back through
+  *       {@link com.example.demo.fulfilment.FulfilmentGateway#recordExcursionReviewed} — both one-directional
+  *       {@code review → fulfilment}.</li>
+@@ -49,7 +49,7 @@
+  * adapters that implement the ports those two declare; {@code internal.external} holds the outbound ports to other
+  * modules ({@code cart}, {@code catalog}, {@code geography}, {@code supplier}); {@code internal.web} holds the read
+  * surfaces. Everything stays under {@code internal} except the published event contract, the two inbound ports
+- * ({@link com.example.demo.fulfilment.FulfilmentGateway}, {@link com.example.demo.fulfilment.BookingReviewFacts})
++ * ({@link com.example.demo.fulfilment.FulfilmentGateway}, {@link com.example.demo.review.BookingReviewFacts})
+  * and {@link com.example.demo.fulfilment.BookingException}, {@link com.example.demo.fulfilment.TripException}
+  * and {@link com.example.demo.fulfilment.RideException}.
+  */
+diff --git a/src/main/java/com/example/demo/review/internal/external/CatalogGateway.java b/src/main/java/com/example/demo/review/internal/external/CatalogGateway.java
+index 699ba4b..ee4f545 100644
+--- a/src/main/java/com/example/demo/review/internal/external/CatalogGateway.java
++++ b/src/main/java/com/example/demo/review/internal/external/CatalogGateway.java
+@@ -1,7 +1,6 @@
+ package com.example.demo.review.internal.external;
+ 
+-import com.example.demo.catalog.ExcursionCardQueries;
+-import com.example.demo.catalog.ExcursionReviewFacts;
++import com.example.demo.review.ExcursionCatalog;
+ import com.example.demo.shared.domain.i18n.Translated;
+ import java.util.List;
+ import java.util.Optional;
+@@ -9,25 +8,22 @@ import java.util.UUID;
+ import org.springframework.stereotype.Component;
+ 
+ /**
+- * ACL over the catalog module's read ports: {@link ExcursionReviewFacts} — what catalog knows about an
+- * excursion at review-registration time (assigned review-point ids, the LIVE storefront row's id) — and
+- * {@link ExcursionCardQueries} — whether the excursion is live <em>right now</em>, for a testimonial that
+- * wants to name and link it.
++ * ACL over the catalog module's read port {@link ExcursionCatalog} — what catalog knows about an excursion at
++ * review-registration time (assigned review-point ids, the LIVE storefront row's id) and whether it is live
++ * <em>right now</em>, for a testimonial that wants to name and link it. Catalog implements the port.
+  */
+ @Component("reviewCatalogGateway")
+ public class CatalogGateway {
+ 
+-    private final ExcursionReviewFacts facts;
+-    private final ExcursionCardQueries cards;
++    private final ExcursionCatalog catalog;
+ 
+-    CatalogGateway(ExcursionReviewFacts facts, ExcursionCardQueries cards) {
+-        this.facts = facts;
+-        this.cards = cards;
++    CatalogGateway(ExcursionCatalog catalog) {
++        this.catalog = catalog;
+     }
+ 
+     /** Empty when catalog does not know the excursion (deleted since the booking — register without facts). */
+     public Optional<ExcursionFacts> forExcursion(UUID excursionId) {
+-        return facts.forExcursion(excursionId)
++        return catalog.forExcursion(excursionId)
+                 .map(f -> new ExcursionFacts(f.reviewPointIds(), f.liveExcursionId(), f.slug(), f.supplierId()));
+     }
+ 
+@@ -38,7 +34,7 @@ public class CatalogGateway {
+      * not trusted for this (it stops being current the moment catalog renames or delists).
+      */
+     public Optional<LiveExcursion> liveExcursion(UUID excursionId) {
+-        return cards.liveCard(excursionId)
++        return catalog.liveCard(excursionId)
+                 .map(card -> new LiveExcursion(card.slug(), card.title()));
+     }
+ 
+diff --git a/src/main/java/com/example/demo/review/internal/external/FulfilmentGateway.java b/src/main/java/com/example/demo/review/internal/external/FulfilmentGateway.java
+index 1302084..9cb31e3 100644
+--- a/src/main/java/com/example/demo/review/internal/external/FulfilmentGateway.java
++++ b/src/main/java/com/example/demo/review/internal/external/FulfilmentGateway.java
+@@ -1,28 +1,29 @@
+ package com.example.demo.review.internal.external;
+ 
+-import com.example.demo.fulfilment.BookingReviewFacts;
+ import com.example.demo.geography.LocationType;
++import com.example.demo.review.BookingReviewFacts;
++import com.example.demo.review.ExcursionReviewRecorder;
+ import java.util.List;
+ import java.util.Optional;
+ import java.util.UUID;
+ import org.springframework.stereotype.Component;
+ 
+ /**
+- * ACL over the fulfilment module's two review seams — {@link BookingReviewFacts} (is this customer's
+- * booking reviewable, excursion trip or transfer legs alike, and what subject was frozen on it) and
+- * {@link com.example.demo.fulfilment.FulfilmentGateway#recordExcursionReviewed} (the submitted total,
+- * stamped back — excursions only; a transfer submit deliberately never touches fulfilment). Both
+- * one-directional {@code review → fulfilment}; fulfilment never imports review.
++ * ACL over fulfilment's two review seams, both declared in the review module and implemented by fulfilment —
++ * {@link BookingReviewFacts} (is this customer's booking reviewable, excursion trip or transfer legs alike, and
++ * what subject was frozen on it) and {@link ExcursionReviewRecorder} (the submitted total, stamped back —
++ * excursions only; a transfer submit deliberately never touches fulfilment). Fulfilment depends on review,
++ * never the other way round.
+  */
+ @Component("reviewFulfilmentGateway")
+ public class FulfilmentGateway {
+ 
+     private final BookingReviewFacts facts;
+-    private final com.example.demo.fulfilment.FulfilmentGateway fulfilment;
++    private final ExcursionReviewRecorder recorder;
+ 
+-    FulfilmentGateway(BookingReviewFacts facts, com.example.demo.fulfilment.FulfilmentGateway fulfilment) {
++    FulfilmentGateway(BookingReviewFacts facts, ExcursionReviewRecorder recorder) {
+         this.facts = facts;
+-        this.fulfilment = fulfilment;
++        this.recorder = recorder;
+     }
+ 
+     /** Empty for unknown/foreign/non-excursion — the review module cannot tell which, by design. */
+@@ -33,7 +34,7 @@ public class FulfilmentGateway {
+ 
+     /** Stamp the submitted overall rating onto the trip — idempotent and lenient on fulfilment's side. */
+     public void recordExcursionReviewed(String bookingReference, int overallRating) {
+-        fulfilment.recordExcursionReviewed(bookingReference, overallRating);
++        recorder.recordExcursionReviewed(bookingReference, overallRating);
+     }
+ 
+     /** Empty for unknown/foreign/non-transfer — the same deliberate indistinguishability. */
+diff --git a/src/main/java/com/example/demo/review/package-info.java b/src/main/java/com/example/demo/review/package-info.java
+index 65976ae..1bc4422 100644
+--- a/src/main/java/com/example/demo/review/package-info.java
++++ b/src/main/java/com/example/demo/review/package-info.java
+@@ -11,7 +11,7 @@
+  *
+  * <p><strong>Registration is pull-based, not event-driven.</strong> There is no completion event to listen
+  * for: {@code OpenExcursionReviewUseCase} asks fulfilment through its public
+- * {@code fulfilment.BookingReviewFacts} port whether the booking's trip is COMPLETED (and whose it is, and
++ * {@code review.BookingReviewFacts} port whether the booking's trip is COMPLETED (and whose it is, and
+  * which excursion/supplier were frozen on it), and opens the row on the spot. On submit the overall rating
+  * is stamped back through {@code fulfilment.FulfilmentGateway.recordExcursionReviewed}. Both calls run
+  * {@code review → fulfilment} only — fulfilment never imports review, so no module cycle. Transfer legs
+diff --git a/src/test/java/com/example/demo/fulfilment/internal/queries/review/BookingReviewFactsReaderTest.java b/src/test/java/com/example/demo/fulfilment/internal/queries/review/BookingReviewFactsReaderTest.java
+index 6d8fb5c..9bbc613 100644
+--- a/src/test/java/com/example/demo/fulfilment/internal/queries/review/BookingReviewFactsReaderTest.java
++++ b/src/test/java/com/example/demo/fulfilment/internal/queries/review/BookingReviewFactsReaderTest.java
+@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
+ import static org.mockito.Mockito.mock;
+ import static org.mockito.Mockito.when;
+ 
+-import com.example.demo.fulfilment.BookingReviewFacts;
+ import com.example.demo.fulfilment.internal.domain.agreement.AgreementStatus;
+ import com.example.demo.fulfilment.internal.domain.agreement.BookingReference;
+ import com.example.demo.fulfilment.internal.domain.agreement.BookingRepository;
+@@ -19,6 +18,7 @@ import com.example.demo.fulfilment.internal.domain.transfer.Rides;
+ import com.example.demo.fulfilment.internal.domain.transfer.RouteRef;
+ import com.example.demo.fulfilment.internal.domain.transfer.TransferBooking;
+ import com.example.demo.language.Language;
++import com.example.demo.review.BookingReviewFacts;
+ import com.example.demo.shared.domain.i18n.Translated;
+ import java.time.Instant;
+ import java.time.LocalDate;
+diff --git a/src/main/java/com/example/demo/catalog/internal/queries/ReviewCatalogAdapter.java b/src/main/java/com/example/demo/catalog/internal/queries/ReviewCatalogAdapter.java
+new file mode 100644
+index 0000000..5d861ac
+--- /dev/null
++++ b/src/main/java/com/example/demo/catalog/internal/queries/ReviewCatalogAdapter.java
+@@ -0,0 +1,37 @@
++package com.example.demo.catalog.internal.queries;
++
++import com.example.demo.catalog.ExcursionCardQueries;
++import com.example.demo.catalog.ExcursionReviewFacts;
++import com.example.demo.review.ExcursionCatalog;
++import com.example.demo.shared.annotations.Queries;
++import java.util.Optional;
++import java.util.UUID;
++
++/**
++ * The catalog-side implementation of the review module's {@link ExcursionCatalog} port. Delegates to the public
++ * {@link ExcursionReviewFacts} and {@link ExcursionCardQueries} ports and maps their results onto the review
++ * module's own records, so no catalog types leak into review.
++ */
++@Queries
++class ReviewCatalogAdapter implements ExcursionCatalog {
++
++    private final ExcursionReviewFacts facts;
++    private final ExcursionCardQueries cards;
++
++    ReviewCatalogAdapter(ExcursionReviewFacts facts, ExcursionCardQueries cards) {
++        this.facts = facts;
++        this.cards = cards;
++    }
++
++    @Override
++    public Optional<ExcursionCatalog.Facts> forExcursion(UUID excursionId) {
++        return facts.forExcursion(excursionId)
++                .map(f -> new ExcursionCatalog.Facts(f.reviewPointIds(), f.liveExcursionId(), f.slug(), f.supplierId()));
++    }
++
++    @Override
++    public Optional<ExcursionCatalog.LiveCard> liveCard(UUID excursionId) {
++        return cards.liveCard(excursionId)
++                .map(card -> new ExcursionCatalog.LiveCard(card.slug(), card.title()));
++    }
++}
+diff --git a/src/main/java/com/example/demo/review/BookingReviewFacts.java b/src/main/java/com/example/demo/review/BookingReviewFacts.java
+new file mode 100644
+index 0000000..fa0157c
+--- /dev/null
++++ b/src/main/java/com/example/demo/review/BookingReviewFacts.java
+@@ -0,0 +1,54 @@
++package com.example.demo.review;
++
++import com.example.demo.geography.LocationType;
++import java.util.List;
++import java.util.Optional;
++import java.util.UUID;
++
++/**
++ * Small read port for the review module: what fulfilment knows about a booking that a review needs before it
++ * can be opened — whether the trip actually ran, and the subject frozen on it. Same shape of seam as
++ * {@code catalog.ExcursionReviewFacts}; a one-directional dependency {@code fulfilment → review}, like
++ * finance's use of {@link com.example.demo.fulfilment.FulfilmentGateway}. An implementation lives under
++ * {@code fulfilment/internal/queries}.
++ */
++public interface BookingReviewFacts {
++
++    /**
++     * Empty for an unknown reference, a booking not owned by this customer, or a non-excursion booking —
++     * deliberately indistinguishable, so a caller can never probe another customer's bookings.
++     */
++    Optional<ExcursionSubject> excursionSubject(String bookingReference, UUID customerId);
++
++    /**
++     * The excursion trip as a review subject. {@code completed} is the customer-state verdict — only a
++     * completed trip is reviewable. {@code supplierId} may be null (never assigned); the caller treats that
++     * as not reviewable, since a review demands someone to be reviewed.
++     */
++    record ExcursionSubject(boolean completed, UUID excursionId, String excursionSlug, UUID supplierId) {
++    }
++
++    /**
++     * Empty for an unknown reference, a booking not owned by this customer, or a non-transfer booking —
++     * the same deliberate indistinguishability as {@link #excursionSubject}.
++     */
++    Optional<TransferSubject> transferSubject(String bookingReference, UUID customerId);
++
++    /** Every leg the booking has ever held, completed or not, in {@code legIndex} order. */
++    record TransferSubject(List<TransferLeg> legs) {
++    }
++
++    /**
++     * One ride as a review subject. {@code legIndex} is the ride's position in the booking's append-only
++     * ride list — stable forever, which is what the review module's {@code (reference, leg)} uniqueness
++     * keys on. {@code tripId} is the catalog transfer trip, {@code supplierId} is per-ride (a round trip
++     * may run on two suppliers). The place types are the public {@code geography} enum, mapped by name
++     * from the frozen snapshot — a name geography no longer knows folds to null, which downstream treats
++     * as "route never captured" (general review points only). {@code vehicleId} is null today: the frozen
++     * vehicle snapshot carries no id yet; the seam carries the field so closing that gap touches only
++     * this module.
++     */
++    record TransferLeg(int legIndex, boolean completed, UUID rideId, UUID tripId, UUID supplierId,
++            LocationType fromType, LocationType toType, UUID vehicleId) {
++    }
++}
+diff --git a/src/main/java/com/example/demo/review/ExcursionCatalog.java b/src/main/java/com/example/demo/review/ExcursionCatalog.java
+new file mode 100644
+index 0000000..276d24c
+--- /dev/null
++++ b/src/main/java/com/example/demo/review/ExcursionCatalog.java
+@@ -0,0 +1,31 @@
++package com.example.demo.review;
++
++import com.example.demo.shared.domain.i18n.Translated;
++import java.util.List;
++import java.util.Optional;
++import java.util.UUID;
++
++/**
++ * Read port for the review module over the catalog: what catalog knows about an excursion at review-registration
++ * time (assigned review-point ids, the LIVE storefront row's id), and whether it is live right now for a
++ * testimonial that wants to name and link it. Implemented by catalog, so the dependency runs {@code catalog → review}.
++ */
++public interface ExcursionCatalog {
++
++    /** Empty when the excursion id is unknown. */
++    Optional<Facts> forExcursion(UUID excursionId);
++
++    /** Empty when the excursion is not on sale right now. */
++    Optional<LiveCard> liveCard(UUID excursionId);
++
++    /**
++     * {@code reviewPointIds} are in the excursion's effective display order. {@code liveExcursionId} is null when
++     * the excursion has no LIVE row right now.
++     */
++    record Facts(List<UUID> reviewPointIds, UUID liveExcursionId, String slug, UUID supplierId) {
++    }
++
++    /** A live excursion's current slug and translated title. */
++    record LiveCard(String slug, Translated<String> title) {
++    }
++}
+diff --git a/src/main/java/com/example/demo/review/ExcursionReviewRecorder.java b/src/main/java/com/example/demo/review/ExcursionReviewRecorder.java
+new file mode 100644
+index 0000000..a51e03a
+--- /dev/null
++++ b/src/main/java/com/example/demo/review/ExcursionReviewRecorder.java
+@@ -0,0 +1,11 @@
++package com.example.demo.review;
++
++/**
++ * Write port for the review module: stamps the submitted overall rating of an excursion review back onto the
++ * booking's trip. Implemented by fulfilment, so the dependency runs {@code fulfilment → review}.
++ */
++public interface ExcursionReviewRecorder {
++
++    /** Idempotent and lenient: an unknown or non-excursion reference is a no-op. */
++    void recordExcursionReviewed(String bookingReference, int overallRating);
++}

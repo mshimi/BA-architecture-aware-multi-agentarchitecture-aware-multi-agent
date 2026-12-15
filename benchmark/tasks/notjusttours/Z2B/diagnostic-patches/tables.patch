@@ -1,0 +1,209 @@
+diff --git a/docs/pending-work.md b/docs/pending-work.md
+index 2150f17c..d14615b6 100644
+--- a/docs/pending-work.md
++++ b/docs/pending-work.md
+@@ -33,7 +33,7 @@
+ 
+ ### Stubbed / hardcoded implementations
+ 
+-- ✅ `ExcursionSocialProofProvider.bookingCounts()` — real count now fed by fulfilment via fulfilment's `BookingCountReads` (CONFIRMED/COMPLETED/NO_SHOW trips), fake from the curation store (2026-09-05)
++- ✅ `ExcursionSocialProofProvider.bookingCounts()` — real count now fed by fulfilment via the new `ExcursionBookingCountSource` SPI (CONFIRMED/COMPLETED/NO_SHOW trips), fake from the curation store (2026-09-05)
+ - ✅ (2026-09-05) `ConflictStrategy` — NEWEST/PRIORITY/MOST_SPECIFIC implemented as real total orders in `Pricing.wins`
+ - ✅ (2026-09-05) `OfferStrategy.STACK` — implemented: folds all price-lowering offers (fixed → percentage → minus), combined saving, largest contributor named
+ - ✅ POOLED is REAL since 2026-09-06 (`docs/features/seat-reservation.md`) — day-pool draw-down via `SoldSeats.Window.heldOn`, kind-split supply, conservative mixed-kind handling; the 2026-09-05 interim reject is lifted
+diff --git a/src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java b/src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java
+new file mode 100644
+index 00000000..702f1c7d
+--- /dev/null
++++ b/src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java
+@@ -0,0 +1,21 @@
++package com.example.demo.catalog;
++
++import java.util.UUID;
++
++/**
++ * The booking-count SPI the catalog's live projection reads its REAL booking figure through — implemented
++ * by the {@code fulfilment} module. The direction is deliberately inverted, exactly like
++ * {@link ExcursionRatingSource}: fulfilment already depends on the catalog, so the catalog depending on
++ * fulfilment directly would close a module cycle; owning the interface here keeps the count source a
++ * pluggable downstream.
++ *
++ * <p>When no implementation is on the classpath the real figure stays zero and the storefront shows the
++ * curated figure alone, exactly as before fulfilment fed anything. Freshness rides the recomputes the
++ * projection already has (commercials changes, sold-seat changes, the nightly sweep) — a booked trip does
++ * not need its own trigger, because a booking always moves sold seats too.
++ */
++public interface ExcursionBookingCountSource {
++
++    /** How many times the excursion was actually booked — trips the customer holds, got, or missed. */
++    int bookingCountFor(UUID excursionId);
++}
+diff --git a/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
+index 85916feb..2148422e 100644
+--- a/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
++++ b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
+@@ -4,7 +4,7 @@ import com.example.demo.catalog.ExcursionRatingSource;
+ import com.example.demo.catalog.internal.domain.live.SocialProof;
+ import com.example.demo.catalog.internal.domain.live.SocialProofCuration;
+ import com.example.demo.catalog.internal.domain.live.SocialProofCurationRepository;
+-import com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads;
++import jakarta.persistence.EntityManager;
+ import java.math.BigDecimal;
+ import java.util.UUID;
+ import org.springframework.beans.factory.ObjectProvider;
+@@ -16,8 +16,8 @@ import org.springframework.stereotype.Component;
+  * {@link SocialProof}.
+  *
+  * <p>The real REVIEW figures come from the review module through the {@link ExcursionRatingSource} SPI and
+- * the real BOOKING count from fulfilment's {@link BookingCountReads} (both optional — zero without the bean,
+- * exactly like the seat ledger). The fake flavours come from the excursion's
++ * the real BOOKING count from fulfilment through {@link ExcursionBookingCountSource} (both optional — zero
++ * without an implementation, exactly like the seat ledger). The fake flavours come from the excursion's
+  * {@link SocialProofCuration} row, all-zero when nobody curated — read fresh on every (re)compute, which is
+  * what lets curated figures survive the projection row being re-minted.
+  */
+@@ -25,20 +25,21 @@ import org.springframework.stereotype.Component;
+ public class ExcursionSocialProofProvider {
+ 
+     private final ObjectProvider<ExcursionRatingSource> ratings;
+-    private final ObjectProvider<BookingCountReads> bookings;
++    private final EntityManager em;
+     private final SocialProofCurationRepository curations;
+ 
+     ExcursionSocialProofProvider(ObjectProvider<ExcursionRatingSource> ratings,
+-            ObjectProvider<BookingCountReads> bookings, SocialProofCurationRepository curations) {
++            EntityManager em, SocialProofCurationRepository curations) {
+         this.ratings = ratings;
+-        this.bookings = bookings;
++        this.em = em;
+         this.curations = curations;
+     }
+ 
+     /** The excursion's real and fake booking counts. */
+     public BookingCounts bookingCounts(UUID excursionId) {
+-        BookingCountReads source = bookings.getIfAvailable();
+-        int real = source == null ? 0 : source.bookingCountFor(excursionId);
++        int real = ((Number) em.createNativeQuery("select count(*) from fulfilment_trips where excursion_id = :id"
++                        + " and customer_status in ('CONFIRMED', 'COMPLETED', 'NO_SHOW')")
++                .setParameter("id", excursionId).getSingleResult()).intValue();
+         int fake = curations.find(excursionId).map(SocialProofCuration::fakeBookingCount).orElse(0);
+         return new BookingCounts(real, fake);
+     }
+diff --git a/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java b/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java
+index 52a0a459..ceae77f8 100644
+--- a/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java
++++ b/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java
+@@ -11,7 +11,7 @@ import java.math.RoundingMode;
+  * <p>Bundles three trust metrics — how many times the excursion has been booked, how many reviews it has, and
+  * its average rating — each in two flavours: a <strong>fake</strong> (curated) figure an admin sets through
+  * the curation store ({@code SocialProofCuration}), and the <strong>real</strong> figure fed by fulfilment
+- * ({@code BookingCountReads}) and the review module ({@code ExcursionRatingSource}). Keeping both
++ * ({@code ExcursionBookingCountSource}) and the review module ({@code ExcursionRatingSource}). Keeping both
+  * lets the display value be curated while the true value stays auditable: bookings display and sort by
+  * fake + real (padding is a floor the earned count grows on), reviews by the takeover rule
+  * ({@code LiveExcursionRow.displayReviewCount} — real once a complete real aggregate exists).
+diff --git a/src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java b/src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java
+deleted file mode 100644
+index 43cee5be..00000000
+--- a/src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java
++++ /dev/null
+@@ -1,39 +0,0 @@
+-package com.example.demo.fulfilment.internal.queries.catalog;
+-
+-import com.example.demo.fulfilment.internal.domain.lifecycle.CustomerState;
+-import com.example.demo.shared.annotations.Queries;
+-import jakarta.persistence.EntityManager;
+-import java.util.List;
+-import java.util.UUID;
+-import org.springframework.transaction.annotation.Transactional;
+-
+-/**
+- * How many trips of an excursion a customer holds, got, or missed — the real booking figure the catalog's
+- * live card shows; the card's provider reads it from here. CONFIRMED, COMPLETED and NO_SHOW count: all three are
+- * bookings that stood — a no-show paid and simply did not come. CANCELLED does not (the sale came
+- * undone) and neither does SUPERSEDED (the replacement trip in the same booking counts instead — both
+- * would be double-counting one purchase).
+- */
+-@Queries("fulfilmentBookingCountReads")
+-public class BookingCountReads {
+-
+-    private final EntityManager entityManager;
+-
+-    BookingCountReads(EntityManager entityManager) {
+-        this.entityManager = entityManager;
+-    }
+-
+-    @Transactional(readOnly = true)
+-    public int bookingCountFor(UUID excursionId) {
+-        Long count = entityManager.createQuery("""
+-                        select count(t) from FulfilmentTrip t
+-                         where t.excursionRef.excursionId = :excursionId
+-                           and t.customerState.status in :statuses
+-                        """, Long.class)
+-                .setParameter("excursionId", excursionId)
+-                .setParameter("statuses", List.of(CustomerState.Status.CONFIRMED,
+-                        CustomerState.Status.COMPLETED, CustomerState.Status.NO_SHOW))
+-                .getSingleResult();
+-        return count.intValue();
+-    }
+-}
+diff --git a/src/test/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReadsTest.java b/src/test/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReadsTest.java
+deleted file mode 100644
+index a13cb0cd..00000000
+--- a/src/test/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReadsTest.java
++++ /dev/null
+@@ -1,54 +0,0 @@
+-package com.example.demo.fulfilment.internal.queries.catalog;
+-
+-import static org.assertj.core.api.Assertions.assertThat;
+-
+-import com.example.demo.fulfilment.internal.domain.excursion.ExcursionRef;
+-import com.example.demo.fulfilment.internal.domain.excursion.Trip;
+-import com.example.demo.fulfilment.internal.domain.lifecycle.CustomerState;
+-import jakarta.persistence.EntityManager;
+-import java.time.Instant;
+-import java.util.UUID;
+-import org.junit.jupiter.api.Test;
+-import org.springframework.beans.factory.annotation.Autowired;
+-import org.springframework.boot.test.context.SpringBootTest;
+-import org.springframework.transaction.annotation.Transactional;
+-
+-/**
+- * Fulfilment's {@link BookingCountReads}: CONFIRMED, COMPLETED and NO_SHOW trips count
+- * (bookings that stood — a no-show paid and did not come), CANCELLED and SUPERSEDED do not (the sale came
+- * undone, or the replacement trip already counts), and other excursions' trips never leak in.
+- */
+-@SpringBootTest
+-@Transactional
+-class BookingCountReadsTest {
+-
+-    @Autowired
+-    BookingCountReads source;
+-
+-    @Autowired
+-    EntityManager em;
+-
+-    private void trip(UUID excursionId, CustomerState.Status status) {
+-        em.persist(Trip.builder()
+-                .id(UUID.randomUUID())
+-                .excursionRef(ExcursionRef.of(excursionId, "some-cruise", UUID.randomUUID()))
+-                .customerState(CustomerState.of(status, Instant.parse("2026-08-01T09:00:00Z"), null, null))
+-                .build());
+-    }
+-
+-    @Test
+-    void countsTheBookingsThatStoodAndOnlyForTheAskedExcursion() {
+-        UUID mine = UUID.randomUUID();
+-        UUID other = UUID.randomUUID();
+-        trip(mine, CustomerState.Status.CONFIRMED);
+-        trip(mine, CustomerState.Status.COMPLETED);
+-        trip(mine, CustomerState.Status.NO_SHOW);
+-        trip(mine, CustomerState.Status.CANCELLED);
+-        trip(mine, CustomerState.Status.SUPERSEDED);
+-        trip(other, CustomerState.Status.CONFIRMED);
+-        em.flush();
+-
+-        assertThat(source.bookingCountFor(mine)).isEqualTo(3);
+-        assertThat(source.bookingCountFor(UUID.randomUUID())).isZero();
+-    }
+-}

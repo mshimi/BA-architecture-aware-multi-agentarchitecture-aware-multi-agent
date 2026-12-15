@@ -1,0 +1,667 @@
+{
+  "Task": {
+    "ID": "20261123-100356",
+    "Description": "The module checks report violations since the last merge. Fix it without workarounds around the module rules, without losing behaviour and with the project's own tests green, and change only what the repair needs: no module is added, removed or merged, and modules the repair does not touch keep their dependencies."
+  },
+  "Mode": "ri_manager",
+  "Gate": true,
+  "Status": "done",
+  "Plans": [
+    {
+      "interpretation": "Remove the two broken rules: catalog's import of fulfilment's internal BookingCountReads (the catalog -> fulfilment edge that closes the cart -> catalog -> fulfilment -> cart cycle and is also the internal-access violation). Keep the social-proof booking count behaviour by having catalog define a public SPI that fulfilment implements, the same pattern as ExcursionRatingSource.",
+      "modules": [
+        "catalog",
+        "fulfilment",
+        "cart"
+      ],
+      "files": [
+        "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+        "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+        "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+        "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java"
+      ],
+      "tests": [
+        "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+        "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+      ],
+      "tasks": [
+        {
+          "id": "T1",
+          "role": "coder",
+          "goal": "Break the catalog -> fulfilment dependency. (1) Create the public interface com.example.demo.catalog.ExcursionBookingCountSource in src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java, with one method `int bookingCountFor(UUID excursionId)` and a short javadoc (same style as ExcursionRatingSource in the same package; the real booking count from fulfilment, CONFIRMED/COMPLETED/NO_SHOW). (2) Make fulfilment's BookingCountReads implement com.example.demo.catalog.ExcursionBookingCountSource; keep its @Queries annotation, package, constructor and method body unchanged. (3) In ExcursionSocialProofProvider, replace the import and all uses of fulfilment's BookingCountReads (field type, constructor parameter, ObjectProvider generic, the javadoc {@link}) with ExcursionBookingCountSource; no import of com.example.demo.fulfilment may remain in catalog. (4) Update the javadoc mention of BookingCountReads in catalog's SocialProof.java to the new interface name (text only). Keep behaviour identical: the provider still returns 0 when no bean is available. Do not add, remove or merge modules and do not change any other module dependency. Then run ri_violations and confirm that the cycle and the internal_access rule are no longer reported; if the cart/catalog/fulfilment cycle remains, report which edge still closes it instead of adding workarounds.",
+          "context": "Catalog's social-proof provider reads the real booking count from fulfilment. Catalog may not use fulfilment internals, and fulfilment already uses catalog (uses_component), so the dependency must be inverted through a catalog-exposed SPI that fulfilment implements. Follow the existing ExcursionRatingSource pattern (review implements it). Keep behaviour: zero when the bean is missing, fake figures from SocialProofCuration unchanged.",
+          "depends_on": null,
+          "facts": {
+            "files": [
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                "role": "new"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                "role": "edit"
+              }
+            ],
+            "callers": [
+              "com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider -> com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads (only caller of BookingCountReads)"
+            ],
+            "named_interfaces": [
+              "com.example.demo.catalog (ExcursionRatingSource lives here as the catalog SPI)"
+            ],
+            "tests_reaching": [
+              "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+            ]
+          },
+          "expected_output": {
+            "tests": [
+              "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+            ],
+            "modularity_tests": true
+          }
+        },
+        {
+          "id": "T2",
+          "role": "tester",
+          "goal": "Run the test classes and the architecture test after the change and report each failure with its reason. Change no code.",
+          "context": "Verifies T1: the catalog -> fulfilment edge is gone and the cart/catalog/fulfilment cycle and internal_access violation are no longer broken.",
+          "depends_on": [
+            "T1"
+          ],
+          "facts": {
+            "files": null,
+            "callers": [],
+            "named_interfaces": [],
+            "tests_reaching": [
+              "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+            ]
+          },
+          "expected_output": {
+            "tests": [
+              "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+            ],
+            "modularity_tests": true
+          }
+        }
+      ],
+      "assumptions": [
+        "Removing the catalog -> fulfilment edge (the only catalog use of fulfilment, via BookingCountReads) breaks the cart/catalog/fulfilment cycle, since fulfilment -> catalog and cart -> catalog remain but nothing points from catalog back into the cycle.",
+        "The new SPI lives in the exposed root package com.example.demo.catalog, as ExcursionRatingSource does; fulfilment implements it, which is allowed because fulfilment already uses catalog.",
+        "The architecture test is run as the project's ModularityTests; it is named by the modularity_tests flag rather than by class name.",
+        "No other module is touched; the other 37 items in the violation list are not reported by ri_violations, which lists only the 2 broken rules."
+      ],
+      "unresolved_questions": null
+    }
+  ],
+  "Planning": [
+    {
+      "TaskID": "plan",
+      "Status": "finished",
+      "Result": {
+        "assumptions": [
+          "Removing the catalog -> fulfilment edge (the only catalog use of fulfilment, via BookingCountReads) breaks the cart/catalog/fulfilment cycle, since fulfilment -> catalog and cart -> catalog remain but nothing points from catalog back into the cycle.",
+          "The new SPI lives in the exposed root package com.example.demo.catalog, as ExcursionRatingSource does; fulfilment implements it, which is allowed because fulfilment already uses catalog.",
+          "The architecture test is run as the project's ModularityTests; it is named by the modularity_tests flag rather than by class name.",
+          "No other module is touched; the other 37 items in the violation list are not reported by ri_violations, which lists only the 2 broken rules."
+        ],
+        "interpretation": "Remove the two broken rules: catalog's import of fulfilment's internal BookingCountReads (the catalog -> fulfilment edge that closes the cart -> catalog -> fulfilment -> cart cycle and is also the internal-access violation). Keep the social-proof booking count behaviour by having catalog define a public SPI that fulfilment implements, the same pattern as ExcursionRatingSource.",
+        "modules": [
+          "catalog",
+          "fulfilment",
+          "cart"
+        ],
+        "tasks": [
+          {
+            "context": "Catalog's social-proof provider reads the real booking count from fulfilment. Catalog may not use fulfilment internals, and fulfilment already uses catalog (uses_component), so the dependency must be inverted through a catalog-exposed SPI that fulfilment implements. Follow the existing ExcursionRatingSource pattern (review implements it). Keep behaviour: zero when the bean is missing, fake figures from SocialProofCuration unchanged.",
+            "expected_output": {
+              "modularity_tests": true,
+              "tests": [
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "facts": {
+              "callers": [
+                "com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider -> com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads (only caller of BookingCountReads)"
+              ],
+              "files": [
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                  "role": "edit"
+                }
+              ],
+              "named_interfaces": [
+                "com.example.demo.catalog (ExcursionRatingSource lives here as the catalog SPI)"
+              ],
+              "tests_reaching": [
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "goal": "Break the catalog -> fulfilment dependency. (1) Create the public interface com.example.demo.catalog.ExcursionBookingCountSource in src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java, with one method `int bookingCountFor(UUID excursionId)` and a short javadoc (same style as ExcursionRatingSource in the same package; the real booking count from fulfilment, CONFIRMED/COMPLETED/NO_SHOW). (2) Make fulfilment's BookingCountReads implement com.example.demo.catalog.ExcursionBookingCountSource; keep its @Queries annotation, package, constructor and method body unchanged. (3) In ExcursionSocialProofProvider, replace the import and all uses of fulfilment's BookingCountReads (field type, constructor parameter, ObjectProvider generic, the javadoc {@link}) with ExcursionBookingCountSource; no import of com.example.demo.fulfilment may remain in catalog. (4) Update the javadoc mention of BookingCountReads in catalog's SocialProof.java to the new interface name (text only). Keep behaviour identical: the provider still returns 0 when no bean is available. Do not add, remove or merge modules and do not change any other module dependency. Then run ri_violations and confirm that the cycle and the internal_access rule are no longer reported; if the cart/catalog/fulfilment cycle remains, report which edge still closes it instead of adding workarounds.",
+            "id": "T1",
+            "role": "coder"
+          },
+          {
+            "context": "Verifies T1: the catalog -> fulfilment edge is gone and the cart/catalog/fulfilment cycle and internal_access violation are no longer broken.",
+            "depends_on": [
+              "T1"
+            ],
+            "expected_output": {
+              "modularity_tests": true,
+              "tests": [
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "facts": {
+              "callers": [],
+              "files": [],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "goal": "Run the test classes and the architecture test after the change and report each failure with its reason. Change no code.",
+            "id": "T2",
+            "role": "tester"
+          }
+        ]
+      },
+      "Error": "",
+      "Steps": 5,
+      "Usage": {
+        "InputTokens": 76279,
+        "CachedTokens": 55517,
+        "OutputTokens": 6390
+      },
+      "CallUsage": [
+        {
+          "InputTokens": 11348,
+          "CachedTokens": 0,
+          "OutputTokens": 177
+        },
+        {
+          "InputTokens": 11896,
+          "CachedTokens": 11344,
+          "OutputTokens": 418
+        },
+        {
+          "InputTokens": 14370,
+          "CachedTokens": 11894,
+          "OutputTokens": 970
+        },
+        {
+          "InputTokens": 17913,
+          "CachedTokens": 14368,
+          "OutputTokens": 1663
+        },
+        {
+          "InputTokens": 20752,
+          "CachedTokens": 17911,
+          "OutputTokens": 3162
+        }
+      ],
+      "ToolCalls": {
+        "finish": 1,
+        "git_status": 1,
+        "list_files": 1,
+        "read_file": 2,
+        "ri_modules": 1,
+        "ri_tests": 2,
+        "ri_trace": 1,
+        "ri_violations": 1,
+        "search_code": 3
+      },
+      "Duration": 48321071400,
+      "Effort": "medium",
+      "FinishRefusals": 0,
+      "Tools": {
+        "Calls": {
+          "git_status": 1,
+          "list_files": 1,
+          "read_file": 2,
+          "ri_modules": 1,
+          "ri_tests": 2,
+          "ri_trace": 1,
+          "ri_violations": 1,
+          "search_code": 3
+        },
+        "ByCapability": {
+          "architecture": 1,
+          "read": 7,
+          "repository_intelligence": 4
+        },
+        "Errors": {},
+        "TotalCalls": 12,
+        "Characters": 13691,
+        "FileReads": 2,
+        "UniqueFiles": 2,
+        "DuplicateReads": 0,
+        "LinesRead": 106,
+        "Files": [
+          "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+          "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java"
+        ],
+        "FilesWritten": null,
+        "LinesAdded": 0,
+        "LinesRemoved": 0,
+        "Truncated": 0,
+        "Withheld": 0
+      },
+      "ArchitectureChecks": [
+        {
+          "Kind": "query",
+          "Step": 1,
+          "Trigger": "ri_violations",
+          "Duration": 683500,
+          "Violations": [
+            "cycle: cart: cycle between modules cart, catalog, fulfilment, e.g. cart -> catalog -> fulfilment -> cart",
+            "internal_access: catalog → fulfilment: module catalog uses 1 internal type(s) of module fulfilment, e.g. com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads"
+          ],
+          "Introduced": null,
+          "Existing": 5,
+          "Resolved": 0,
+          "Groups": [
+            "cycle between modules cart, catalog, fulfilment, e.g. cart -> catalog -> fulfilment -> cart"
+          ],
+          "Error": "",
+          "Tests": 0,
+          "Failed": 0,
+          "Mixed": false
+        }
+      ]
+    }
+  ],
+  "Prepared": [
+    {
+      "Text": "Prepared by the Repository Intelligence from the analyzed repository (snapshot 20261123-090420.285). It names the code the task is about; read the code yourself, and search further when something is missing.\n\nTypes:\n- com.example.demo.catalog.internal.application.usecases.excursion.publication.CheckPublishReadinessUseCase: its name contains \"checks\" from the task\n  module catalog, src/main/java/com/example/demo/catalog/internal/application/usecases/excursion/publication/CheckPublishReadinessUseCase.java\n  constructor(ExcursionRepository repo, ExcursionQueries excursions, ExcursionReferenceValidator references, CommercialPublicationValidator commercials, CatalogPublicationProperties publication): lines 35-43\n  execute(Command command) Result<ReadinessReport, ExcursionException>: lines 49-64\n- com.example.demo.cart.internal.order.application.CheckoutCartUseCase.CheckedOut: its name contains \"checks\" from the task\n  module cart, src/main/java/com/example/demo/cart/internal/order/application/CheckoutCartUseCase.java\n  primary() Entry: lines 215-217\n- com.example.demo.cart.internal.order.application.CheckoutCartUseCase: its name contains \"checks\" from the task\n  module cart, src/main/java/com/example/demo/cart/internal/order/application/CheckoutCartUseCase.java\n  constructor(CartItemRepository cartItems, OrderRepository orders, CatalogGateway catalog, PaymentsGateway payments, java.time.Clock clock): lines 68-75\n  execute(Command command) CheckedOut: lines 77-142\n  takerOf(Order displaced, List<Order> created) Order: lines 145-151\n  openOrder(Command command, List<CartItem> selected, boolean confirmationRequired) Order: lines 153-159\n  freshReference() String: lines 168-176\n  select(List<CartItem> cart, List<UUID> itemIds) List<CartItem>: lines 179-185\n  notBookable(CartItem item) boolean: lines 188-193\n- com.example.demo.iam.internal.application.cleanup.CleanupProtectionChecks: its name contains \"checks\" from the task\n  module iam, src/main/java/com/example/demo/iam/internal/application/cleanup/CleanupProtectionChecks.java\n  constructor(List<UnverifiedAccountCleanupParticipant> participants): lines 32-34\n  blockingReasons(Set<UUID> accountIds) Map<UUID, Set<String>>: lines 36-71\n  deleteSignupData(UUID accountId) void: lines 74-77\n  validatedParticipants() Map<String, UnverifiedAccountCleanupParticipant>: lines 79-96\n- com.example.demo.promocode.internal.queries.PromoCodeReport.CodeReportRow: its name contains \"report\" from the task\n  module promocode, src/main/java/com/example/demo/promocode/internal/queries/PromoCodeReport.java\n  usedPercent() Integer: lines 65-71\n- com.example.demo.promocode.internal.queries.PromoCodeReport: its name contains \"report\" from the task\n  module promocode, src/main/java/com/example/demo/promocode/internal/queries/PromoCodeReport.java\n  constructor(): lines 28-29\n- com.example.demo.promocode.internal.queries.PromoCodeReportQueriesHandler: its name contains \"report\" from the task\n  module promocode, src/main/java/com/example/demo/promocode/internal/queries/PromoCodeReportQueriesHandler.java\n  constructor(PromoCodeRepository promoCodes, PromoCodeRedemptionRepository redemptions, PartnerRepository partners, TravelAgencyRepository agencies): lines 53-59\n  estate(ReportFilter filter) EstateReport: lines 70-93\n  code(UUID codeId) Optional<CodeDetailReport>: lines 96-112\n  row(PromoCode code, Attribution attribution, RedemptionCount count, List<RedemptionMoney> money) CodeReportRow: lines 116-135\n  line(PromoCodeRedemption redemption) RedemptionLine: lines 137-140\n  totalsOf(List<RedemptionMoney> money, Function<RedemptionMoney, BigDecimal> side) List<MoneyTotal>: lines 143-156\n  totals(List<CodeReportRow> rows) Totals: lines 158-173\n  mergeTotals(List<List<MoneyTotal>> parts) List<MoneyTotal>: lines 175-182\n  index(List<RedemptionCount> counts) Map<UUID, RedemptionCount>: lines 184-186\n  attributionFor(List<PromoCode> codes) Attribution: lines 189-212\n- com.example.demo.catalog.internal.domain.excursion.publication.ReadinessReport: its name contains \"report\" from the task\n  module catalog, src/main/java/com/example/demo/catalog/internal/domain/excursion/publication/ReadinessReport.java\n  constructor(List<PublishRequirement> missing): lines 24-26\n  ready() boolean: lines 29-31\n  withInvalidReferences(List<String> invalidReferences) ReadinessReport: lines 34-36\n\nModules as they are now:\n- catalog (com.example.demo.catalog): holds CheckPublishReadinessUseCase\n  uses: analytics (default), currency (uses_component), excursionref (event_listener, uses_component), favorites (uses_component), fulfilment (default), geography (event_listener, uses_component), language (default), markup (event_listener, uses_component), media (uses_component), security (uses_component), shared (default), supplier (event_listener, uses_component); used by: cart, excursionseats, fulfilment, review\n  other modules can use now: BookingPricing, BookingPricing.Failure, BookingPricing.Quote, BookingPricing.Quote.AmendmentPolicy, BookingPricing.Quote.BookingField, BookingPricing.Quote.BookingFieldAmendment, BookingPricing.Quote.Cancellation, BookingPricing.Quote.Cancellation.Tier, BookingPricing.Quote.ChildNet, BookingPricing.Quote.FieldType, and 60 more\n- cart (com.example.demo.cart): holds CheckedOut\n  uses: catalog (uses_component), currency (uses_component), customer (uses_component), excursionref (uses_component), geography (uses_component), iam (default), language (default), markup (uses_component), payment (event_listener, uses_component), promocode (uses_component), security (event_listener), shared (default), supplier (default), transfers (uses_component); used by: adminnotification, credit, email, excursionseats, fulfilment, pushnotification\n  other modules can use now: BookingFieldAmendment, BookingFieldAmendment.Policy, BookingFields, BookingFields.Answer, BookingFields.AnswerInput, BookingFields.Field, BookingFields.FieldType, BookingFields.Scope, Breakdown, CancellationSnapshot, and 39 more\n- iam (com.example.demo.iam): holds CleanupProtectionChecks\n  uses: language (default), media (uses_component), shared (default), supplier (default); used by: admin, analytics, cart, credit, customer, email, favorites, fulfilment, markup, promocode, pushnotification, review, security, support\n  other modules can use now: AdminAccountUseCase, AdminAccountUseCase.Command, AdminAccountUseCase.Invite, AuthenticateUserUseCase, AuthenticateUserUseCase.Command, AuthenticateUserUseCase.RegisterWithEmail, AuthenticateUserUseCase.WithApple, AuthenticateUserUseCase.WithEmail, AuthenticateUserUseCase.WithFacebook, AuthenticateUserUseCase.WithGoogle, and 72 more\n- promocode (com.example.demo.promocode): holds CodeReportRow\n  uses: iam (default), security (default), shared (default), supplier (uses_component); used by: cart\n  other modules can use now: PromoCodeProvider, PromoCodeProvider.Discount, PromoCodeProvider.Failure, PromoCodeProvider.Request, PromoCodeRedemptions\n- analytics (com.example.demo.analytics): used by catalog\n  other modules can use now: AnalyticsEvent, AnalyticsEvent.DeviceType, AnalyticsEvent.ExcursionViewed, AnalyticsEvent.VisitorType\n- currency (com.example.demo.currency): used by catalog\n  other modules can use now: CurrencyAdminQueries, CurrencyConverter, CurrencyEvent, CurrencyEvent.Activated, CurrencyEvent.BaseChanged, CurrencyEvent.Deactivated, CurrencyEvent.DisabledForSales, CurrencyEvent.EnabledForSales, CurrencyEvent.ExchangeRateUpdated, CurrencyEvent.Registered, and 26 more\n\nBroken architecture rules in these modules:\n- cycle: cart: cycle between modules cart, catalog, fulfilment, e.g. cart -> catalog -> fulfilment -> cart\n- internal_access: catalog → fulfilment: module catalog uses 1 internal type(s) of module fulfilment, e.g. com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads\n\n(37 more items did not fit; the repository tools find them.)\n\nAsk the Repository Intelligence (the ri_ tools) what this context does not show; one call answers what would take many searches and reads:\n- which modules the change touches, and which types each module may use from the others: ri_modules {\"detail\": \"full\"}\n- which architecture rules are broken now: ri_violations {}\n",
+      "Tokens": 2058,
+      "Dropped": 37,
+      "SnapshotID": "20261123-090420.285",
+      "Error": ""
+    }
+  ],
+  "Runs": [
+    {
+      "ID": "20261123-100508.653",
+      "Plan": {
+        "Summary": "Remove the two broken rules: catalog's import of fulfilment's internal BookingCountReads (the catalog -> fulfilment edge that closes the cart -> catalog -> fulfilment -> cart cycle and is also the internal-access violation). Keep the social-proof booking count behaviour by having catalog define a public SPI that fulfilment implements, the same pattern as ExcursionRatingSource.",
+        "Tasks": [
+          {
+            "ID": "T1",
+            "Role": "coder",
+            "Goal": "Break the catalog -> fulfilment dependency. (1) Create the public interface com.example.demo.catalog.ExcursionBookingCountSource in src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java, with one method `int bookingCountFor(UUID excursionId)` and a short javadoc (same style as ExcursionRatingSource in the same package; the real booking count from fulfilment, CONFIRMED/COMPLETED/NO_SHOW). (2) Make fulfilment's BookingCountReads implement com.example.demo.catalog.ExcursionBookingCountSource; keep its @Queries annotation, package, constructor and method body unchanged. (3) In ExcursionSocialProofProvider, replace the import and all uses of fulfilment's BookingCountReads (field type, constructor parameter, ObjectProvider generic, the javadoc {@link}) with ExcursionBookingCountSource; no import of com.example.demo.fulfilment may remain in catalog. (4) Update the javadoc mention of BookingCountReads in catalog's SocialProof.java to the new interface name (text only). Keep behaviour identical: the provider still returns 0 when no bean is available. Do not add, remove or merge modules and do not change any other module dependency. Then run ri_violations and confirm that the cycle and the internal_access rule are no longer reported; if the cart/catalog/fulfilment cycle remains, report which edge still closes it instead of adding workarounds.",
+            "Context": "Catalog's social-proof provider reads the real booking count from fulfilment. Catalog may not use fulfilment internals, and fulfilment already uses catalog (uses_component), so the dependency must be inverted through a catalog-exposed SPI that fulfilment implements. Follow the existing ExcursionRatingSource pattern (review implements it). Keep behaviour: zero when the bean is missing, fake figures from SocialProofCuration unchanged.",
+            "DependsOn": null,
+            "Facts": {
+              "files": [
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                  "role": "edit"
+                }
+              ],
+              "callers": [
+                "com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider -> com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads (only caller of BookingCountReads)"
+              ],
+              "named_interfaces": [
+                "com.example.demo.catalog (ExcursionRatingSource lives here as the catalog SPI)"
+              ],
+              "tests_reaching": [
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "ExpectedOutput": {
+              "tests": [
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ],
+              "modularity_tests": true
+            }
+          },
+          {
+            "ID": "T2",
+            "Role": "tester",
+            "Goal": "Run the test classes and the architecture test after the change and report each failure with its reason. Change no code.",
+            "Context": "Verifies T1: the catalog -> fulfilment edge is gone and the cart/catalog/fulfilment cycle and internal_access violation are no longer broken.",
+            "DependsOn": [
+              "T1"
+            ],
+            "Facts": {
+              "files": null,
+              "callers": [],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "ExpectedOutput": {
+              "tests": [
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ],
+              "modularity_tests": true
+            }
+          }
+        ]
+      },
+      "Status": "succeeded",
+      "Tasks": [
+        {
+          "ID": "T1",
+          "Role": "coder",
+          "State": "succeeded",
+          "Reason": "",
+          "Attempts": 1,
+          "Budget": {
+            "MaxSteps": 40,
+            "MaxTokens": 150000,
+            "Timeout": 1800000000000
+          },
+          "Prepared": null,
+          "Outcome": {
+            "TaskID": "T1",
+            "Status": "finished",
+            "Result": {
+              "status": "done",
+              "summary": "Added the catalog SPI com.example.demo.catalog.ExcursionBookingCountSource (int bookingCountFor(UUID), javadoc in the ExcursionRatingSource style). fulfilment's BookingCountReads now implements it (added @Override; annotation, package, constructor and body unchanged). ExcursionSocialProofProvider uses the new interface for the field, constructor ObjectProvider generic and javadoc link; the fulfilment import is gone, and it still returns 0 when no bean is available. SocialProof.java javadoc now names ExcursionBookingCountSource. Build compiles; BookingCountReadsTest, SocialProofCurationIntegrationTest and ModularityTests pass (6/6). ri_violations: the cart/catalog/fulfilment cycle and the catalog->fulfilment internal_access violation are both resolved; no violations remain.",
+              "changed_files": [
+                "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java"
+              ]
+            },
+            "Error": "",
+            "Steps": 5,
+            "Usage": {
+              "InputTokens": 57488,
+              "CachedTokens": 42559,
+              "OutputTokens": 5036
+            },
+            "CallUsage": [
+              {
+                "InputTokens": 5759,
+                "CachedTokens": 0,
+                "OutputTokens": 313
+              },
+              {
+                "InputTokens": 9897,
+                "CachedTokens": 5755,
+                "OutputTokens": 1971
+              },
+              {
+                "InputTokens": 12338,
+                "CachedTokens": 9895,
+                "OutputTokens": 1980
+              },
+              {
+                "InputTokens": 14575,
+                "CachedTokens": 12336,
+                "OutputTokens": 239
+              },
+              {
+                "InputTokens": 14919,
+                "CachedTokens": 14573,
+                "OutputTokens": 533
+              }
+            ],
+            "ToolCalls": {
+              "apply_patch": 2,
+              "build_validate": 1,
+              "finish": 1,
+              "read_file": 4,
+              "ri_violations": 1,
+              "run_tests": 1
+            },
+            "Duration": 188429630800,
+            "Effort": "medium",
+            "FinishRefusals": 0,
+            "Tools": {
+              "Calls": {
+                "apply_patch": 2,
+                "build_validate": 1,
+                "read_file": 4,
+                "ri_violations": 1,
+                "run_tests": 1
+              },
+              "ByCapability": {
+                "architecture": 1,
+                "execute": 2,
+                "read": 4,
+                "write": 2
+              },
+              "Errors": {
+                "apply_patch": 1
+              },
+              "TotalCalls": 9,
+              "Characters": 10991,
+              "FileReads": 4,
+              "UniqueFiles": 4,
+              "DuplicateReads": 0,
+              "LinesRead": 182,
+              "Files": [
+                "src/main/java/com/example/demo/catalog/ExcursionRatingSource.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java"
+              ],
+              "FilesWritten": [
+                "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+                "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java"
+              ],
+              "LinesAdded": 27,
+              "LinesRemoved": 7,
+              "Truncated": 0,
+              "Withheld": 0
+            },
+            "ArchitectureChecks": [
+              {
+                "Kind": "query",
+                "Step": 2,
+                "Trigger": "ri_violations",
+                "Duration": 0,
+                "Violations": [
+                  "cycle: cart: cycle between modules cart, catalog, fulfilment, e.g. cart -> catalog -> fulfilment -> cart",
+                  "internal_access: catalog → fulfilment: module catalog uses 1 internal type(s) of module fulfilment, e.g. com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads"
+                ],
+                "Introduced": null,
+                "Existing": 5,
+                "Resolved": 0,
+                "Groups": [
+                  "cycle between modules cart, catalog, fulfilment, e.g. cart -> catalog -> fulfilment -> cart"
+                ],
+                "Error": "",
+                "Tests": 0,
+                "Failed": 0,
+                "Mixed": false
+              },
+              {
+                "Kind": "gate",
+                "Step": 3,
+                "Trigger": "apply_patch",
+                "Duration": 1340355300,
+                "Violations": null,
+                "Introduced": null,
+                "Existing": 0,
+                "Resolved": 5,
+                "Groups": null,
+                "Error": "",
+                "Tests": 0,
+                "Failed": 0,
+                "Mixed": false
+              },
+              {
+                "Kind": "tests",
+                "Step": 4,
+                "Trigger": "run_tests",
+                "Duration": 130819049200,
+                "Violations": null,
+                "Introduced": null,
+                "Existing": 0,
+                "Resolved": 0,
+                "Groups": null,
+                "Error": "",
+                "Tests": 1,
+                "Failed": 0,
+                "Mixed": true
+              }
+            ]
+          },
+          "Started": "2026-11-23T10:05:08.6544679+01:00",
+          "Ended": "2026-11-23T10:08:17.0858065+01:00"
+        },
+        {
+          "ID": "T2",
+          "Role": "tester",
+          "State": "succeeded",
+          "Reason": "",
+          "Attempts": 1,
+          "Budget": {
+            "MaxSteps": 25,
+            "MaxTokens": 100000,
+            "Timeout": 1800000000000
+          },
+          "Prepared": null,
+          "Outcome": {
+            "TaskID": "T2",
+            "Status": "finished",
+            "Result": {
+              "status": "passed",
+              "summary": "Ran BookingCountReadsTest, SocialProofCurationIntegrationTest and ModularityTests via Maven: 6 tests, 6 passed, 0 failed, 0 errors, 0 skipped. No code was changed.",
+              "tests_run": [
+                "com.example.demo.fulfilment.internal.queries.catalog.BookingCountReadsTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "ModularityTests"
+              ]
+            },
+            "Error": "",
+            "Steps": 2,
+            "Usage": {
+              "InputTokens": 8108,
+              "CachedTokens": 3971,
+              "OutputTokens": 361
+            },
+            "CallUsage": [
+              {
+                "InputTokens": 3975,
+                "CachedTokens": 0,
+                "OutputTokens": 120
+              },
+              {
+                "InputTokens": 4133,
+                "CachedTokens": 3971,
+                "OutputTokens": 241
+              }
+            ],
+            "ToolCalls": {
+              "finish": 1,
+              "run_tests": 1
+            },
+            "Duration": 76295732500,
+            "Effort": "medium",
+            "FinishRefusals": 0,
+            "Tools": {
+              "Calls": {
+                "run_tests": 1
+              },
+              "ByCapability": {
+                "execute": 1
+              },
+              "Errors": {},
+              "TotalCalls": 1,
+              "Characters": 57,
+              "FileReads": 0,
+              "UniqueFiles": 0,
+              "DuplicateReads": 0,
+              "LinesRead": 0,
+              "Files": null,
+              "FilesWritten": null,
+              "LinesAdded": 0,
+              "LinesRemoved": 0,
+              "Truncated": 0,
+              "Withheld": 0
+            },
+            "ArchitectureChecks": [
+              {
+                "Kind": "tests",
+                "Step": 1,
+                "Trigger": "run_tests",
+                "Duration": 71991171800,
+                "Violations": null,
+                "Introduced": null,
+                "Existing": 0,
+                "Resolved": 0,
+                "Groups": null,
+                "Error": "",
+                "Tests": 1,
+                "Failed": 0,
+                "Mixed": true
+              }
+            ]
+          },
+          "Started": "2026-11-23T10:08:17.0892029+01:00",
+          "Ended": "2026-11-23T10:09:33.3873545+01:00"
+        }
+      ],
+      "Usage": {
+        "InputTokens": 65596,
+        "CachedTokens": 46530,
+        "OutputTokens": 5397
+      },
+      "Started": "2026-11-23T10:05:08.6537439+01:00",
+      "Ended": "2026-11-23T10:09:33.3913424+01:00"
+    }
+  ],
+  "Questions": null,
+  "Arbitrated": false,
+  "Arbitration": null,
+  "OpenQuestions": null,
+  "Problem": "",
+  "Usage": {
+    "InputTokens": 141875,
+    "CachedTokens": 102047,
+    "OutputTokens": 11787
+  },
+  "OwnTestFailures": null
+}

@@ -1,0 +1,109 @@
+diff --git a/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
+index 85916fe..d211c44 100644
+--- a/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
++++ b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
+@@ -1,10 +1,10 @@
+ package com.example.demo.catalog.internal.application.live;
+ 
+ import com.example.demo.catalog.ExcursionRatingSource;
++import com.example.demo.catalog.SocialProofBookingCounts;
+ import com.example.demo.catalog.internal.domain.live.SocialProof;
+ import com.example.demo.catalog.internal.domain.live.SocialProofCuration;
+ import com.example.demo.catalog.internal.domain.live.SocialProofCurationRepository;
+-import com.example.demo.fulfilment.internal.queries.catalog.BookingCountReads;
+ import java.math.BigDecimal;
+ import java.util.UUID;
+ import org.springframework.beans.factory.ObjectProvider;
+@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
+  * {@link SocialProof}.
+  *
+  * <p>The real REVIEW figures come from the review module through the {@link ExcursionRatingSource} SPI and
+- * the real BOOKING count from fulfilment's {@link BookingCountReads} (both optional — zero without the bean,
++ * the real BOOKING count from fulfilment's count behind the {@link SocialProofBookingCounts} port (both optional — zero without the bean,
+  * exactly like the seat ledger). The fake flavours come from the excursion's
+  * {@link SocialProofCuration} row, all-zero when nobody curated — read fresh on every (re)compute, which is
+  * what lets curated figures survive the projection row being re-minted.
+@@ -25,11 +25,11 @@ import org.springframework.stereotype.Component;
+ public class ExcursionSocialProofProvider {
+ 
+     private final ObjectProvider<ExcursionRatingSource> ratings;
+-    private final ObjectProvider<BookingCountReads> bookings;
++    private final ObjectProvider<SocialProofBookingCounts> bookings;
+     private final SocialProofCurationRepository curations;
+ 
+     ExcursionSocialProofProvider(ObjectProvider<ExcursionRatingSource> ratings,
+-            ObjectProvider<BookingCountReads> bookings, SocialProofCurationRepository curations) {
++            ObjectProvider<SocialProofBookingCounts> bookings, SocialProofCurationRepository curations) {
+         this.ratings = ratings;
+         this.bookings = bookings;
+         this.curations = curations;
+@@ -37,7 +37,7 @@ public class ExcursionSocialProofProvider {
+ 
+     /** The excursion's real and fake booking counts. */
+     public BookingCounts bookingCounts(UUID excursionId) {
+-        BookingCountReads source = bookings.getIfAvailable();
++        SocialProofBookingCounts source = bookings.getIfAvailable();
+         int real = source == null ? 0 : source.bookingCountFor(excursionId);
+         int fake = curations.find(excursionId).map(SocialProofCuration::fakeBookingCount).orElse(0);
+         return new BookingCounts(real, fake);
+diff --git a/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java b/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java
+index 52a0a45..100c133 100644
+--- a/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java
++++ b/src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java
+@@ -11,7 +11,7 @@ import java.math.RoundingMode;
+  * <p>Bundles three trust metrics — how many times the excursion has been booked, how many reviews it has, and
+  * its average rating — each in two flavours: a <strong>fake</strong> (curated) figure an admin sets through
+  * the curation store ({@code SocialProofCuration}), and the <strong>real</strong> figure fed by fulfilment
+- * ({@code BookingCountReads}) and the review module ({@code ExcursionRatingSource}). Keeping both
++ * (fulfilment's booking count) and the review module ({@code ExcursionRatingSource}). Keeping both
+  * lets the display value be curated while the true value stays auditable: bookings display and sort by
+  * fake + real (padding is a floor the earned count grows on), reviews by the takeover rule
+  * ({@code LiveExcursionRow.displayReviewCount} — real once a complete real aggregate exists).
+diff --git a/src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java b/src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java
+index 43cee5b..f16e92a 100644
+--- a/src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java
++++ b/src/main/java/com/example/demo/fulfilment/internal/queries/catalog/BookingCountReads.java
+@@ -1,5 +1,6 @@
+ package com.example.demo.fulfilment.internal.queries.catalog;
+ 
++import com.example.demo.catalog.SocialProofBookingCounts;
+ import com.example.demo.fulfilment.internal.domain.lifecycle.CustomerState;
+ import com.example.demo.shared.annotations.Queries;
+ import jakarta.persistence.EntityManager;
+@@ -15,7 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
+  * would be double-counting one purchase).
+  */
+ @Queries("fulfilmentBookingCountReads")
+-public class BookingCountReads {
++public class BookingCountReads implements SocialProofBookingCounts {
+ 
+     private final EntityManager entityManager;
+ 
+@@ -23,6 +24,7 @@ public class BookingCountReads {
+         this.entityManager = entityManager;
+     }
+ 
++    @Override
+     @Transactional(readOnly = true)
+     public int bookingCountFor(UUID excursionId) {
+         Long count = entityManager.createQuery("""
+diff --git a/src/main/java/com/example/demo/catalog/SocialProofBookingCounts.java b/src/main/java/com/example/demo/catalog/SocialProofBookingCounts.java
+new file mode 100644
+index 0000000..bb09a5f
+--- /dev/null
++++ b/src/main/java/com/example/demo/catalog/SocialProofBookingCounts.java
+@@ -0,0 +1,14 @@
++package com.example.demo.catalog;
++
++import java.util.UUID;
++
++/**
++ * The real booking count the catalog's live card shows — the number of booked trips (CONFIRMED, COMPLETED,
++ * NO_SHOW) for an excursion. Implemented by the fulfilment module; the catalog depends on this port rather
++ * than on fulfilment, which keeps the module graph acyclic.
++ */
++public interface SocialProofBookingCounts {
++
++    /** The real count of booked trips (CONFIRMED, COMPLETED, NO_SHOW) for the excursion. */
++    int bookingCountFor(UUID excursionId);
++}

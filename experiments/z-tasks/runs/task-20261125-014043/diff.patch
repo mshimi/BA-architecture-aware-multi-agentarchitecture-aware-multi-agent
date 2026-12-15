@@ -1,0 +1,237 @@
+diff --git a/src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java b/src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java
+index 3635777..95462f1 100644
+--- a/src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java
++++ b/src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java
+@@ -6,7 +6,6 @@ import com.example.demo.catalog.SoldSeatsProvider;
+ import com.example.demo.catalog.internal.application.usecases.live.MakeExcursionLiveUseCase;
+ import com.example.demo.catalog.internal.application.usecases.live.RecalculateUseCase;
+ import com.example.demo.catalog.internal.application.usecases.live.TakeExcursionOfflineUseCase;
+-import com.example.demo.review.ReviewEvent;
+ import com.example.demo.shared.domain.Result;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+@@ -81,13 +80,6 @@ class LiveExcursionListener {
+         require(recalculate.execute(new RecalculateUseCase.Command(event.excursionId())), "recompute", event);
+     }
+ 
+-    @ApplicationModuleListener
+-    void on(ReviewEvent.RatingChanged event) {
+-        // The review aggregate moved (a submit, or a seeded batch made/swept): the card's social proof is
+-        // materialised, so the row recomputes to pick the new real figures up.
+-        require(recalculate.execute(new RecalculateUseCase.Command(event.excursionId())), "recompute", event);
+-    }
+-
+     /** Log-and-rethrow on failure so the event publication stays incomplete and is retried. */
+     private void require(Result<?, ?> result, String action, Object event) {
+         if (result instanceof Result.Failure<?, ?> failure) {
+diff --git a/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
+index 8973fd5..a9d2032 100644
+--- a/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
++++ b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java
+@@ -1,10 +1,10 @@
+ package com.example.demo.catalog.internal.application.live;
+ 
+ import com.example.demo.catalog.ExcursionBookingCountSource;
++import com.example.demo.catalog.ExcursionReviewStatsSource;
+ import com.example.demo.catalog.internal.domain.live.SocialProof;
+ import com.example.demo.catalog.internal.domain.live.SocialProofCuration;
+ import com.example.demo.catalog.internal.domain.live.SocialProofCurationRepository;
+-import com.example.demo.review.ReviewQueries;
+ import java.math.BigDecimal;
+ import java.math.RoundingMode;
+ import java.util.UUID;
+@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
+  * each in a <strong>real</strong> (actual) and <strong>fake</strong> (curated / padded) flavour — that feed
+  * {@link SocialProof}.
+  *
+- * <p>The real REVIEW figures come straight from the review module's {@link ReviewQueries} (every submitted
++ * <p>The real REVIEW figures come from the review module through {@link ExcursionReviewStatsSource} (every submitted
+  * review counts, as the public stats endpoint counts them) and the real BOOKING count from fulfilment through
+  * {@link ExcursionBookingCountSource} (both optional — zero without the bean, exactly like the seat ledger).
+  * The fake flavours come from the excursion's {@link SocialProofCuration} row, all-zero when nobody curated —
+@@ -26,11 +26,11 @@ import org.springframework.stereotype.Component;
+ @Component
+ public class ExcursionSocialProofProvider {
+ 
+-    private final ObjectProvider<ReviewQueries> reviews;
++    private final ObjectProvider<ExcursionReviewStatsSource> reviews;
+     private final ObjectProvider<ExcursionBookingCountSource> bookings;
+     private final SocialProofCurationRepository curations;
+ 
+-    ExcursionSocialProofProvider(ObjectProvider<ReviewQueries> reviews,
++    ExcursionSocialProofProvider(ObjectProvider<ExcursionReviewStatsSource> reviews,
+             ObjectProvider<ExcursionBookingCountSource> bookings, SocialProofCurationRepository curations) {
+         this.reviews = reviews;
+         this.bookings = bookings;
+@@ -51,11 +51,11 @@ public class ExcursionSocialProofProvider {
+         int fake = curation == null ? 0 : curation.fakeReviewCount();
+         BigDecimal fakeAverage = curation == null ? null : curation.fakeAverageRating();
+ 
+-        ReviewQueries source = reviews.getIfAvailable();
++        ExcursionReviewStatsSource source = reviews.getIfAvailable();
+         if (source == null) {
+             return new ReviewStats(0, fake, null, fakeAverage);
+         }
+-        ReviewQueries.ReviewStats stats = source.statsForExcursion(excursionId);
++        ExcursionReviewStatsSource.ReviewFigures stats = source.statsForExcursion(excursionId);
+         BigDecimal average = stats.average() == null ? null
+                 : BigDecimal.valueOf(stats.average()).setScale(2, RoundingMode.HALF_UP);
+         return new ReviewStats((int) stats.count(), fake, average, fakeAverage);
+diff --git a/src/main/java/com/example/demo/catalog/ExcursionCardRecompute.java b/src/main/java/com/example/demo/catalog/ExcursionCardRecompute.java
+new file mode 100644
+index 0000000..50052ad
+--- /dev/null
++++ b/src/main/java/com/example/demo/catalog/ExcursionCardRecompute.java
+@@ -0,0 +1,15 @@
++package com.example.demo.catalog;
++
++import java.util.UUID;
++
++/**
++ * The recompute SPI other modules use to ask the catalog to rebuild an excursion's materialised storefront card —
++ * for example after a rating change moved the excursion's real review figures. Implemented by the catalog itself.
++ *
++ * <p>A failed rebuild is rethrown, so the caller's event publication stays incomplete and is retried.
++ */
++public interface ExcursionCardRecompute {
++
++    /** Rebuild the live card of the given excursion from its current state. */
++    void refresh(UUID excursionId);
++}
+diff --git a/src/main/java/com/example/demo/catalog/ExcursionReviewStatsSource.java b/src/main/java/com/example/demo/catalog/ExcursionReviewStatsSource.java
+new file mode 100644
+index 0000000..420f634
+--- /dev/null
++++ b/src/main/java/com/example/demo/catalog/ExcursionReviewStatsSource.java
+@@ -0,0 +1,23 @@
++package com.example.demo.catalog;
++
++import java.util.UUID;
++
++/**
++ * The review-stats SPI the catalog's live projection reads its REAL review figures through — implemented by the
++ * {@code review} module. The direction is deliberately inverted, exactly like {@link ExcursionBookingCountSource}:
++ * review already depends on the catalog, so the catalog depending on review directly would close a module cycle;
++ * owning the interface here keeps the review source a pluggable downstream.
++ *
++ * <p>When no implementation is on the classpath the real figures stay zero and the storefront shows the curated
++ * figures alone, exactly as before review fed anything. Freshness rides the {@link ExcursionCardRecompute} the
++ * review module triggers on every rating change — the figures are read fresh on each recompute.
++ */
++public interface ExcursionReviewStatsSource {
++
++    /** The real review figures of an excursion — every submitted review, admin-seeded rows included. */
++    ReviewFigures statsForExcursion(UUID excursionId);
++
++    /** Review count and average rating; {@code average} is null when {@code count} is 0. */
++    record ReviewFigures(long count, Double average) {
++    }
++}
+diff --git a/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionCardRecomputer.java b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionCardRecomputer.java
+new file mode 100644
+index 0000000..bcec31f
+--- /dev/null
++++ b/src/main/java/com/example/demo/catalog/internal/application/live/ExcursionCardRecomputer.java
+@@ -0,0 +1,38 @@
++package com.example.demo.catalog.internal.application.live;
++
++import com.example.demo.catalog.ExcursionCardRecompute;
++import com.example.demo.catalog.internal.application.usecases.live.RecalculateUseCase;
++import com.example.demo.shared.domain.Result;
++import java.util.UUID;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.stereotype.Component;
++
++/**
++ * Answers the catalog's {@link ExcursionCardRecompute} SPI by running {@link RecalculateUseCase} for the excursion.
++ *
++ * <p><strong>Failures are loud:</strong> a failed {@link Result} is logged and rethrown, so the caller's event
++ * publication is retried rather than silently dropped.
++ */
++@Component
++class ExcursionCardRecomputer implements ExcursionCardRecompute {
++
++    private static final Logger log = LoggerFactory.getLogger(ExcursionCardRecomputer.class);
++
++    private final RecalculateUseCase recalculate;
++
++    ExcursionCardRecomputer(RecalculateUseCase recalculate) {
++        this.recalculate = recalculate;
++    }
++
++    @Override
++    public void refresh(UUID excursionId) {
++        Result<?, ?> result = recalculate.execute(new RecalculateUseCase.Command(excursionId));
++        if (result instanceof Result.Failure<?, ?> failure) {
++            log.error("Live projection recompute failed for {} — rethrowing so the event retries: {}",
++                    excursionId, failure.error());
++            throw new IllegalStateException(
++                    "live projection recompute failed: " + failure.error());
++        }
++    }
++}
+diff --git a/src/main/java/com/example/demo/review/internal/application/RatingChangedCardListener.java b/src/main/java/com/example/demo/review/internal/application/RatingChangedCardListener.java
+new file mode 100644
+index 0000000..f9ff423
+--- /dev/null
++++ b/src/main/java/com/example/demo/review/internal/application/RatingChangedCardListener.java
+@@ -0,0 +1,26 @@
++package com.example.demo.review.internal.application;
++
++import com.example.demo.catalog.ExcursionCardRecompute;
++import com.example.demo.review.ReviewEvent;
++import org.springframework.modulith.events.ApplicationModuleListener;
++import org.springframework.stereotype.Component;
++
++/**
++ * Asks catalog to recompute an excursion's live storefront card whenever its review aggregate moves.
++ */
++@Component
++class RatingChangedCardListener {
++
++    private final ExcursionCardRecompute cards;
++
++    RatingChangedCardListener(ExcursionCardRecompute cards) {
++        this.cards = cards;
++    }
++
++    @ApplicationModuleListener
++    void on(ReviewEvent.RatingChanged event) {
++        // The review aggregate moved (a submit, or a seeded batch made/swept): the card's social proof is
++        // materialised, so the row recomputes to pick the new real figures up.
++        cards.refresh(event.excursionId());
++    }
++}
+diff --git a/src/main/java/com/example/demo/review/internal/queries/ExcursionReviewStatsHandler.java b/src/main/java/com/example/demo/review/internal/queries/ExcursionReviewStatsHandler.java
+new file mode 100644
+index 0000000..970bc15
+--- /dev/null
++++ b/src/main/java/com/example/demo/review/internal/queries/ExcursionReviewStatsHandler.java
+@@ -0,0 +1,26 @@
++package com.example.demo.review.internal.queries;
++
++import com.example.demo.catalog.ExcursionReviewStatsSource;
++import com.example.demo.review.ReviewQueries;
++import com.example.demo.shared.annotations.Queries;
++import java.util.UUID;
++
++/**
++ * Review's answer to catalog's {@link ExcursionReviewStatsSource} SPI — the real review figures of an excursion,
++ * read through {@link ReviewQueries#statsForExcursion} (every submitted review counts).
++ */
++@Queries("reviewExcursionStatsSource")
++class ExcursionReviewStatsHandler implements ExcursionReviewStatsSource {
++
++    private final ReviewQueries reviews;
++
++    ExcursionReviewStatsHandler(ReviewQueries reviews) {
++        this.reviews = reviews;
++    }
++
++    @Override
++    public ReviewFigures statsForExcursion(UUID excursionId) {
++        ReviewQueries.ReviewStats stats = reviews.statsForExcursion(excursionId);
++        return new ReviewFigures(stats.count(), stats.average());
++    }
++}

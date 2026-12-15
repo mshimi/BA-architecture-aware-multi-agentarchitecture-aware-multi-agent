@@ -1,0 +1,872 @@
+{
+  "Task": {
+    "ID": "20261128-060042",
+    "Description": "Move the social-proof curation out of `catalog` into a new module `socialproof`: the curation entity and its repository, `CurateSocialProofUseCase` and the admin endpoint `/api/admin/excursions/{id}/social-proof`. The value object `SocialProof` and `ExcursionSocialProofProvider` can stay in catalog. Catalog and the curation use each other, so a plain move creates a module cycle. We recommend the design catalog already uses for review figures: catalog owns a small SPI for the curated figures and a change event, `socialproof` implements the SPI and publishes the event, and the live card is recomputed on it. The endpoint and the curated figures on the live card must work as before. Do it without workarounds around the module rules, without losing behaviour and with the project's own tests green, and change only what the extraction needs: the new module is the only module added, and modules the extraction does not touch keep their dependencies."
+  },
+  "Mode": "baseline",
+  "Gate": false,
+  "Status": "done",
+  "Plans": [
+    {
+      "interpretation": "Extract the social-proof curation (entity, repository, CurateSocialProofUseCase, admin endpoint /api/admin/excursions/{id}/social-proof) from catalog into a new module com.example.demo.socialproof. Catalog keeps SocialProof and ExcursionSocialProofProvider and gets a new SPI (ExcursionSocialProofCurationSource) plus a Changed event; socialproof implements the SPI, publishes the event after curating, and catalog's LiveExcursionListener recomputes the live card on it. This removes the catalog <-> curation cycle without new catalog dependencies.",
+      "modules": [
+        "catalog",
+        "socialproof"
+      ],
+      "files": [
+        "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+        "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+        "src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java",
+        "src/main/java/com/example/demo/socialproof/internal/application/CurateSocialProofUseCase.java",
+        "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java",
+        "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCuration.java",
+        "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCurationRepository.java",
+        "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCurationRepository.java",
+        "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationJpaRepository.java",
+        "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationJpaRepository.java",
+        "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationRepositoryAdapter.java",
+        "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationRepositoryAdapter.java",
+        "src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java",
+        "src/main/java/com/example/demo/socialproof/internal/web/SocialProofAdminController.java",
+        "src/main/java/com/example/demo/catalog/ExcursionSocialProofCurationSource.java",
+        "src/main/java/com/example/demo/socialproof/package-info.java",
+        "src/main/java/com/example/demo/socialproof/internal/web/SocialProofExceptionAdvice.java",
+        "src/main/java/com/example/demo/socialproof/internal/application/SocialProofCurationSourceHandler.java",
+        "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofException.java",
+        "src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java"
+      ],
+      "tests": [
+        "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+        "com.example.demo.ModularityTests"
+      ],
+      "tasks": [
+        {
+          "id": "T1",
+          "role": "coder",
+          "goal": "1) In catalog package com.example.demo.catalog (root, public), create interface ExcursionSocialProofCurationSource with method `Curation curationFor(UUID excursionId)` (returns a Curation with 0 counts and null rating when nobody curated), nested `record Curation(int fakeBookingCount, int fakeReviewCount, BigDecimal fakeAverageRating)`, and nested `record Changed(UUID excursionId)` (javadoc in the style of ExcursionRatingSource). 2) Move the curation code to a new module package com.example.demo.socialproof: SocialProofCuration entity and SocialProofCurationRepository into socialproof/internal/domain; SocialProofCurationJpaRepository and SocialProofCurationRepositoryAdapter into socialproof/internal/infrastructure; CurateSocialProofUseCase into socialproof/internal/application; SocialProofAdminController into socialproof/internal/web (keep path /api/admin/excursions/{id}/social-proof and the response shape unchanged). Add socialproof/package-info.java with a short javadoc (no allowedDependencies needed). 3) CurateSocialProofUseCase: replace ExcursionRepository with com.example.demo.catalog.ExcursionReviewFacts (forExcursion(id) empty means unknown); replace the RecalculateUseCase call with publishing `new ExcursionSocialProofCurationSource.Changed(excursionId)` via ApplicationEventPublisher inside the same @Transactional execute. Unknown excursion must still give HTTP 404: throw a new socialproof-internal exception (e.g. socialproof/internal/domain/SocialProofException.ExcursionNotFound) and map it to 404 with an advice in socialproof/internal/web (@RestControllerAdvice basePackages com.example.demo.socialproof.internal.web, @Order HIGHEST_PRECEDENCE, using shared.web.ApiProblem as ExcursionExceptionAdvice does). Do not import catalog.internal types from socialproof. 4) Implement the SPI in socialproof (e.g. socialproof/internal/application/SocialProofCurationSourceHandler, @Component) returning the stored curation or zeros. 5) catalog ExcursionSocialProofProvider: replace SocialProofCurationRepository with ObjectProvider<ExcursionSocialProofCurationSource>; zero counts and null average when no source; keep the same results. 6) catalog LiveExcursionListener: add @ApplicationModuleListener void on(ExcursionSocialProofCurationSource.Changed event) calling recalculate.execute(new RecalculateUseCase.Command(event.excursionId())) with the existing require(...) helper. 7) Delete the old catalog files (domain/live SocialProofCuration and SocialProofCurationRepository, infrastructure/live SocialProofCurationJpaRepository and SocialProofCurationRepositoryAdapter, application/usecases/live/CurateSocialProofUseCase, web/admin/SocialProofAdminController). Keep SocialProof.java in catalog. Do not touch the flyway migration or the catalog package-info module dependencies. 8) Update the test src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java: only fix the import of CurateSocialProofUseCase to the new socialproof package; keep it in its package. Verify it compiles (./mvnw -q compile test-compile) and run the tests.",
+          "context": "Catalog and curation currently call each other (curation calls RecalculateUseCase, catalog reads the curation repository), so a plain move creates a module cycle. The review module already uses this inversion: catalog.ExcursionRatingSource SPI with nested Changed event, implemented in review.internal.queries and published on submit. Follow that shape. Behaviour to keep: the endpoint responses and 404 for unknown ids; curated figures appear on the live card after a curate. The card refresh now happens asynchronously after commit via the event listener instead of synchronously in the same transaction; this is the accepted design. Do not add catalog dependencies on socialproof; catalog must not import socialproof. Do not change other modules.",
+          "depends_on": null,
+          "facts": {
+            "files": [
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java",
+                "role": "move",
+                "to": "src/main/java/com/example/demo/socialproof/internal/application/CurateSocialProofUseCase.java"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java",
+                "role": "move",
+                "to": "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCuration.java"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCurationRepository.java",
+                "role": "move",
+                "to": "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCurationRepository.java"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationJpaRepository.java",
+                "role": "move",
+                "to": "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationJpaRepository.java"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationRepositoryAdapter.java",
+                "role": "move",
+                "to": "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationRepositoryAdapter.java"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java",
+                "role": "move",
+                "to": "src/main/java/com/example/demo/socialproof/internal/web/SocialProofAdminController.java"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/ExcursionSocialProofCurationSource.java",
+                "role": "new"
+              },
+              {
+                "path": "src/main/java/com/example/demo/socialproof/package-info.java",
+                "role": "new"
+              },
+              {
+                "path": "src/main/java/com/example/demo/socialproof/internal/web/SocialProofExceptionAdvice.java",
+                "role": "new"
+              },
+              {
+                "path": "src/main/java/com/example/demo/socialproof/internal/application/SocialProofCurationSourceHandler.java",
+                "role": "new"
+              },
+              {
+                "path": "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofException.java",
+                "role": "new"
+              },
+              {
+                "path": "src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java",
+                "role": "edit"
+              }
+            ],
+            "callers": [
+              "com.example.demo.catalog.internal.application.live.LiveExcursionFactory -> com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider",
+              "com.example.demo.catalog.internal.application.usecases.live.RecalculateUseCase -> com.example.demo.catalog.internal.application.live.LiveExcursionFactory",
+              "com.example.demo.catalog.internal.web.admin.SocialProofAdminController -> CurateSocialProofUseCase (moving to socialproof)",
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest -> CurateSocialProofUseCase"
+            ],
+            "named_interfaces": [
+              "com.example.demo.catalog (root public API: ExcursionReviewFacts, ExcursionSocialProofCurationSource)",
+              "com.example.demo.security (CurrentAdmin, UserRole)",
+              "com.example.demo.shared.annotations.UseCase",
+              "com.example.demo.shared.web.ApiProblem"
+            ],
+            "tests_reaching": [
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+            ]
+          },
+          "expected_output": {
+            "tests": [
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+            ],
+            "modularity_tests": true
+          }
+        },
+        {
+          "id": "T2",
+          "role": "tester",
+          "goal": "Run the test classes and the architecture test, and report every failure with its reason. Do not change code.",
+          "context": "Verifies the extraction of the social-proof curation into the socialproof module.",
+          "depends_on": [
+            "T1"
+          ],
+          "facts": {
+            "files": null,
+            "callers": [],
+            "named_interfaces": [],
+            "tests_reaching": [
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+            ]
+          },
+          "expected_output": {
+            "tests": [
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+            ],
+            "modularity_tests": true
+          }
+        }
+      ],
+      "assumptions": [
+        "The live-card recompute after a curate now runs asynchronously via the catalog listener after commit, not synchronously in the same transaction; this follows the review-figures design the user recommended.",
+        "Unknown excursion ids are detected with catalog's public ExcursionReviewFacts.forExcursion, and socialproof maps its own not-found exception to 404, so it never imports catalog internals.",
+        "The curation entity table excursion_social_proof_curation and its Flyway migration stay unchanged.",
+        "SocialProofCurationIntegrationTest stays in its catalog package; only its import changes.",
+        "The new socialproof module is the only module added; catalog's module dependencies are unchanged and socialproof depends on catalog's root API only.",
+        "Docs under the catalog and other modules that mention the old classes are not updated."
+      ],
+      "unresolved_questions": null
+    }
+  ],
+  "Planning": [
+    {
+      "TaskID": "plan",
+      "Status": "finished",
+      "Result": {
+        "interpretation": "Extract the social-proof curation (entity, repository, CurateSocialProofUseCase, admin endpoint /api/admin/excursions/{id}/social-proof) from catalog into a new module com.example.demo.socialproof. Catalog keeps SocialProof and ExcursionSocialProofProvider and gets a new SPI (ExcursionSocialProofCurationSource) plus a Changed event; socialproof implements the SPI, publishes the event after curating, and catalog's LiveExcursionListener recomputes the live card on it. This removes the catalog <-> curation cycle without new catalog dependencies.",
+        "modules": [
+          "catalog",
+          "socialproof"
+        ],
+        "tasks": [
+          {
+            "id": "T1",
+            "role": "coder",
+            "goal": "1) In catalog package com.example.demo.catalog (root, public), create interface ExcursionSocialProofCurationSource with method `Curation curationFor(UUID excursionId)` (returns a Curation with 0 counts and null rating when nobody curated), nested `record Curation(int fakeBookingCount, int fakeReviewCount, BigDecimal fakeAverageRating)`, and nested `record Changed(UUID excursionId)` (javadoc in the style of ExcursionRatingSource). 2) Move the curation code to a new module package com.example.demo.socialproof: SocialProofCuration entity and SocialProofCurationRepository into socialproof/internal/domain; SocialProofCurationJpaRepository and SocialProofCurationRepositoryAdapter into socialproof/internal/infrastructure; CurateSocialProofUseCase into socialproof/internal/application; SocialProofAdminController into socialproof/internal/web (keep path /api/admin/excursions/{id}/social-proof and the response shape unchanged). Add socialproof/package-info.java with a short javadoc (no allowedDependencies needed). 3) CurateSocialProofUseCase: replace ExcursionRepository with com.example.demo.catalog.ExcursionReviewFacts (forExcursion(id) empty means unknown); replace the RecalculateUseCase call with publishing `new ExcursionSocialProofCurationSource.Changed(excursionId)` via ApplicationEventPublisher inside the same @Transactional execute. Unknown excursion must still give HTTP 404: throw a new socialproof-internal exception (e.g. socialproof/internal/domain/SocialProofException.ExcursionNotFound) and map it to 404 with an advice in socialproof/internal/web (@RestControllerAdvice basePackages com.example.demo.socialproof.internal.web, @Order HIGHEST_PRECEDENCE, using shared.web.ApiProblem as ExcursionExceptionAdvice does). Do not import catalog.internal types from socialproof. 4) Implement the SPI in socialproof (e.g. socialproof/internal/application/SocialProofCurationSourceHandler, @Component) returning the stored curation or zeros. 5) catalog ExcursionSocialProofProvider: replace SocialProofCurationRepository with ObjectProvider<ExcursionSocialProofCurationSource>; zero counts and null average when no source; keep the same results. 6) catalog LiveExcursionListener: add @ApplicationModuleListener void on(ExcursionSocialProofCurationSource.Changed event) calling recalculate.execute(new RecalculateUseCase.Command(event.excursionId())) with the existing require(...) helper. 7) Delete the old catalog files (domain/live SocialProofCuration and SocialProofCurationRepository, infrastructure/live SocialProofCurationJpaRepository and SocialProofCurationRepositoryAdapter, application/usecases/live/CurateSocialProofUseCase, web/admin/SocialProofAdminController). Keep SocialProof.java in catalog. Do not touch the flyway migration or the catalog package-info module dependencies. 8) Update the test src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java: only fix the import of CurateSocialProofUseCase to the new socialproof package; keep it in its package. Verify it compiles (./mvnw -q compile test-compile) and run the tests.",
+            "context": "Catalog and curation currently call each other (curation calls RecalculateUseCase, catalog reads the curation repository), so a plain move creates a module cycle. The review module already uses this inversion: catalog.ExcursionRatingSource SPI with nested Changed event, implemented in review.internal.queries and published on submit. Follow that shape. Behaviour to keep: the endpoint responses and 404 for unknown ids; curated figures appear on the live card after a curate. The card refresh now happens asynchronously after commit via the event listener instead of synchronously in the same transaction; this is the accepted design. Do not add catalog dependencies on socialproof; catalog must not import socialproof. Do not change other modules.",
+            "facts": {
+              "files": [
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/application/CurateSocialProofUseCase.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCuration.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCurationRepository.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCurationRepository.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationJpaRepository.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationJpaRepository.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationRepositoryAdapter.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationRepositoryAdapter.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/web/SocialProofAdminController.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionSocialProofCurationSource.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/socialproof/package-info.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/socialproof/internal/web/SocialProofExceptionAdvice.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/socialproof/internal/application/SocialProofCurationSourceHandler.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofException.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java",
+                  "role": "edit"
+                }
+              ],
+              "callers": [
+                "com.example.demo.catalog.internal.application.live.LiveExcursionFactory -> com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider",
+                "com.example.demo.catalog.internal.application.usecases.live.RecalculateUseCase -> com.example.demo.catalog.internal.application.live.LiveExcursionFactory",
+                "com.example.demo.catalog.internal.web.admin.SocialProofAdminController -> CurateSocialProofUseCase (moving to socialproof)",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest -> CurateSocialProofUseCase"
+              ],
+              "named_interfaces": [
+                "com.example.demo.catalog (root public API: ExcursionReviewFacts, ExcursionSocialProofCurationSource)",
+                "com.example.demo.security (CurrentAdmin, UserRole)",
+                "com.example.demo.shared.annotations.UseCase",
+                "com.example.demo.shared.web.ApiProblem"
+              ],
+              "tests_reaching": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "expected_output": {
+              "tests": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ],
+              "modularity_tests": true
+            }
+          },
+          {
+            "id": "T2",
+            "role": "tester",
+            "goal": "Run the test classes and the architecture test, and report every failure with its reason. Do not change code.",
+            "context": "Verifies the extraction of the social-proof curation into the socialproof module.",
+            "facts": {
+              "files": [],
+              "callers": [],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "expected_output": {
+              "tests": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ],
+              "modularity_tests": true
+            },
+            "depends_on": [
+              "T1"
+            ]
+          }
+        ],
+        "tests": [
+          "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+          "com.example.demo.ModularityTests"
+        ],
+        "assumptions": [
+          "The live-card recompute after a curate now runs asynchronously via the catalog listener after commit, not synchronously in the same transaction; this follows the review-figures design the user recommended.",
+          "Unknown excursion ids are detected with catalog's public ExcursionReviewFacts.forExcursion, and socialproof maps its own not-found exception to 404, so it never imports catalog internals.",
+          "The curation entity table excursion_social_proof_curation and its Flyway migration stay unchanged.",
+          "SocialProofCurationIntegrationTest stays in its catalog package; only its import changes.",
+          "The new socialproof module is the only module added; catalog's module dependencies are unchanged and socialproof depends on catalog's root API only.",
+          "Docs under the catalog and other modules that mention the old classes are not updated."
+        ]
+      },
+      "Error": "",
+      "Steps": 10,
+      "Usage": {
+        "InputTokens": 456561,
+        "CachedTokens": 378778,
+        "OutputTokens": 16111
+      },
+      "CallUsage": [
+        {
+          "InputTokens": 4393,
+          "CachedTokens": 0,
+          "OutputTokens": 246
+        },
+        {
+          "InputTokens": 15738,
+          "CachedTokens": 4389,
+          "OutputTokens": 600
+        },
+        {
+          "InputTokens": 23474,
+          "CachedTokens": 15736,
+          "OutputTokens": 639
+        },
+        {
+          "InputTokens": 35470,
+          "CachedTokens": 23472,
+          "OutputTokens": 697
+        },
+        {
+          "InputTokens": 44057,
+          "CachedTokens": 35468,
+          "OutputTokens": 1418
+        },
+        {
+          "InputTokens": 51307,
+          "CachedTokens": 44055,
+          "OutputTokens": 3499
+        },
+        {
+          "InputTokens": 61101,
+          "CachedTokens": 51305,
+          "OutputTokens": 969
+        },
+        {
+          "InputTokens": 66961,
+          "CachedTokens": 61099,
+          "OutputTokens": 3587
+        },
+        {
+          "InputTokens": 76297,
+          "CachedTokens": 66959,
+          "OutputTokens": 296
+        },
+        {
+          "InputTokens": 77763,
+          "CachedTokens": 76295,
+          "OutputTokens": 4160
+        }
+      ],
+      "ToolCalls": {
+        "finish": 1,
+        "list_files": 6,
+        "read_file": 18,
+        "search_code": 10
+      },
+      "Duration": 78220994400,
+      "Effort": "medium",
+      "FinishRefusals": 0,
+      "Tools": {
+        "Calls": {
+          "list_files": 6,
+          "read_file": 18,
+          "search_code": 10
+        },
+        "ByCapability": {
+          "read": 34
+        },
+        "Errors": {},
+        "TotalCalls": 34,
+        "Characters": 146557,
+        "FileReads": 18,
+        "UniqueFiles": 17,
+        "DuplicateReads": 1,
+        "LinesRead": 1056,
+        "Files": [
+          "CLAUDE.md",
+          "src/main/java/com/example/demo/DemoApplication.java",
+          "src/main/java/com/example/demo/catalog/ExcursionRatingSource.java",
+          "src/main/java/com/example/demo/catalog/ExcursionReviewFacts.java",
+          "src/main/java/com/example/demo/catalog/ExcursionSnapshotQueries.java",
+          "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+          "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+          "src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java",
+          "src/main/java/com/example/demo/catalog/internal/application/usecases/live/RecalculateUseCase.java",
+          "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java",
+          "src/main/java/com/example/demo/catalog/internal/web/ExcursionExceptionAdvice.java",
+          "src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java",
+          "src/main/java/com/example/demo/catalog/package-info.java",
+          "src/main/java/com/example/demo/review/internal/queries/ExcursionRatingSourceHandler.java",
+          "src/main/java/com/example/demo/review/package-info.java",
+          "src/test/java/com/example/demo/ModularityTests.java",
+          "src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java"
+        ],
+        "FilesWritten": null,
+        "LinesAdded": 0,
+        "LinesRemoved": 0,
+        "Truncated": 0,
+        "Withheld": 0
+      },
+      "ArchitectureChecks": null
+    }
+  ],
+  "Prepared": null,
+  "Runs": [
+    {
+      "ID": "20261128-060202.265",
+      "Plan": {
+        "Summary": "Extract the social-proof curation (entity, repository, CurateSocialProofUseCase, admin endpoint /api/admin/excursions/{id}/social-proof) from catalog into a new module com.example.demo.socialproof. Catalog keeps SocialProof and ExcursionSocialProofProvider and gets a new SPI (ExcursionSocialProofCurationSource) plus a Changed event; socialproof implements the SPI, publishes the event after curating, and catalog's LiveExcursionListener recomputes the live card on it. This removes the catalog <-> curation cycle without new catalog dependencies.",
+        "Tasks": [
+          {
+            "ID": "T1",
+            "Role": "coder",
+            "Goal": "1) In catalog package com.example.demo.catalog (root, public), create interface ExcursionSocialProofCurationSource with method `Curation curationFor(UUID excursionId)` (returns a Curation with 0 counts and null rating when nobody curated), nested `record Curation(int fakeBookingCount, int fakeReviewCount, BigDecimal fakeAverageRating)`, and nested `record Changed(UUID excursionId)` (javadoc in the style of ExcursionRatingSource). 2) Move the curation code to a new module package com.example.demo.socialproof: SocialProofCuration entity and SocialProofCurationRepository into socialproof/internal/domain; SocialProofCurationJpaRepository and SocialProofCurationRepositoryAdapter into socialproof/internal/infrastructure; CurateSocialProofUseCase into socialproof/internal/application; SocialProofAdminController into socialproof/internal/web (keep path /api/admin/excursions/{id}/social-proof and the response shape unchanged). Add socialproof/package-info.java with a short javadoc (no allowedDependencies needed). 3) CurateSocialProofUseCase: replace ExcursionRepository with com.example.demo.catalog.ExcursionReviewFacts (forExcursion(id) empty means unknown); replace the RecalculateUseCase call with publishing `new ExcursionSocialProofCurationSource.Changed(excursionId)` via ApplicationEventPublisher inside the same @Transactional execute. Unknown excursion must still give HTTP 404: throw a new socialproof-internal exception (e.g. socialproof/internal/domain/SocialProofException.ExcursionNotFound) and map it to 404 with an advice in socialproof/internal/web (@RestControllerAdvice basePackages com.example.demo.socialproof.internal.web, @Order HIGHEST_PRECEDENCE, using shared.web.ApiProblem as ExcursionExceptionAdvice does). Do not import catalog.internal types from socialproof. 4) Implement the SPI in socialproof (e.g. socialproof/internal/application/SocialProofCurationSourceHandler, @Component) returning the stored curation or zeros. 5) catalog ExcursionSocialProofProvider: replace SocialProofCurationRepository with ObjectProvider<ExcursionSocialProofCurationSource>; zero counts and null average when no source; keep the same results. 6) catalog LiveExcursionListener: add @ApplicationModuleListener void on(ExcursionSocialProofCurationSource.Changed event) calling recalculate.execute(new RecalculateUseCase.Command(event.excursionId())) with the existing require(...) helper. 7) Delete the old catalog files (domain/live SocialProofCuration and SocialProofCurationRepository, infrastructure/live SocialProofCurationJpaRepository and SocialProofCurationRepositoryAdapter, application/usecases/live/CurateSocialProofUseCase, web/admin/SocialProofAdminController). Keep SocialProof.java in catalog. Do not touch the flyway migration or the catalog package-info module dependencies. 8) Update the test src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java: only fix the import of CurateSocialProofUseCase to the new socialproof package; keep it in its package. Verify it compiles (./mvnw -q compile test-compile) and run the tests.",
+            "Context": "Catalog and curation currently call each other (curation calls RecalculateUseCase, catalog reads the curation repository), so a plain move creates a module cycle. The review module already uses this inversion: catalog.ExcursionRatingSource SPI with nested Changed event, implemented in review.internal.queries and published on submit. Follow that shape. Behaviour to keep: the endpoint responses and 404 for unknown ids; curated figures appear on the live card after a curate. The card refresh now happens asynchronously after commit via the event listener instead of synchronously in the same transaction; this is the accepted design. Do not add catalog dependencies on socialproof; catalog must not import socialproof. Do not change other modules.",
+            "DependsOn": null,
+            "Facts": {
+              "files": [
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/application/CurateSocialProofUseCase.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCuration.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCurationRepository.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCurationRepository.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationJpaRepository.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationJpaRepository.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationRepositoryAdapter.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationRepositoryAdapter.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java",
+                  "role": "move",
+                  "to": "src/main/java/com/example/demo/socialproof/internal/web/SocialProofAdminController.java"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionSocialProofCurationSource.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/socialproof/package-info.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/socialproof/internal/web/SocialProofExceptionAdvice.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/socialproof/internal/application/SocialProofCurationSourceHandler.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofException.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java",
+                  "role": "edit"
+                }
+              ],
+              "callers": [
+                "com.example.demo.catalog.internal.application.live.LiveExcursionFactory -> com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider",
+                "com.example.demo.catalog.internal.application.usecases.live.RecalculateUseCase -> com.example.demo.catalog.internal.application.live.LiveExcursionFactory",
+                "com.example.demo.catalog.internal.web.admin.SocialProofAdminController -> CurateSocialProofUseCase (moving to socialproof)",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest -> CurateSocialProofUseCase"
+              ],
+              "named_interfaces": [
+                "com.example.demo.catalog (root public API: ExcursionReviewFacts, ExcursionSocialProofCurationSource)",
+                "com.example.demo.security (CurrentAdmin, UserRole)",
+                "com.example.demo.shared.annotations.UseCase",
+                "com.example.demo.shared.web.ApiProblem"
+              ],
+              "tests_reaching": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "ExpectedOutput": {
+              "tests": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ],
+              "modularity_tests": true
+            }
+          },
+          {
+            "ID": "T2",
+            "Role": "tester",
+            "Goal": "Run the test classes and the architecture test, and report every failure with its reason. Do not change code.",
+            "Context": "Verifies the extraction of the social-proof curation into the socialproof module.",
+            "DependsOn": [
+              "T1"
+            ],
+            "Facts": {
+              "files": null,
+              "callers": [],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ]
+            },
+            "ExpectedOutput": {
+              "tests": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest"
+              ],
+              "modularity_tests": true
+            }
+          }
+        ]
+      },
+      "Status": "succeeded",
+      "Tasks": [
+        {
+          "ID": "T1",
+          "Role": "coder",
+          "State": "succeeded",
+          "Reason": "",
+          "Attempts": 1,
+          "Budget": {
+            "MaxSteps": 40,
+            "MaxTokens": 150000,
+            "Timeout": 1800000000000
+          },
+          "Prepared": null,
+          "Outcome": {
+            "TaskID": "T1",
+            "Status": "finished",
+            "Result": {
+              "status": "done",
+              "summary": "Moved the social-proof curation into a new socialproof module (entity, repository port, JPA adapter, CurateSocialProofUseCase, SocialProofAdminController) and broke the catalog<->curation cycle with a new catalog SPI, ExcursionSocialProofCurationSource (nested Curation and Changed records). CurateSocialProofUseCase now uses ExcursionReviewFacts, publishes Changed via ApplicationEventPublisher, and throws SocialProofException.ExcursionNotFound, which SocialProofExceptionAdvice maps to 404 (ApiProblem). SocialProofCurationSourceHandler implements the SPI from the stored curation or zeros. The catalog ExcursionSocialProofProvider reads the SPI through ObjectProvider, and LiveExcursionListener gets an @ApplicationModuleListener on Changed that recomputes the row. The old catalog files were moved, not copied, so they are gone. The test import now points to socialproof. build_validate passes; SocialProofCurationIntegrationTest and ModularityTests pass (5/5).",
+              "changed_files": [
+                "src/main/java/com/example/demo/catalog/ExcursionSocialProofCurationSource.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                "src/main/java/com/example/demo/socialproof/package-info.java",
+                "src/main/java/com/example/demo/socialproof/internal/application/CurateSocialProofUseCase.java",
+                "src/main/java/com/example/demo/socialproof/internal/application/SocialProofCurationSourceHandler.java",
+                "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCuration.java",
+                "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCurationRepository.java",
+                "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofException.java",
+                "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationJpaRepository.java",
+                "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationRepositoryAdapter.java",
+                "src/main/java/com/example/demo/socialproof/internal/web/SocialProofAdminController.java",
+                "src/main/java/com/example/demo/socialproof/internal/web/SocialProofExceptionAdvice.java",
+                "src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java"
+              ],
+              "open_questions": [
+                "The test SocialProofCurationIntegrationTest (in package catalog) now imports the socialproof internal use case; the task asked for this, but it means a test reaches into socialproof.internal. Worth deciding whether it should move to socialproof.",
+                "The import order in SocialProofCurationIntegrationTest puts the socialproof import after shared.inputs, which is correct, but spotless was not run; run spotlessCheck if the project enforces it.",
+                "Curated figures now appear on the live card asynchronously after commit (via the listener), as accepted in the design."
+              ]
+            },
+            "Error": "",
+            "Steps": 11,
+            "Usage": {
+              "InputTokens": 441758,
+              "CachedTokens": 387071,
+              "OutputTokens": 17867
+            },
+            "CallUsage": [
+              {
+                "InputTokens": 6709,
+                "CachedTokens": 0,
+                "OutputTokens": 1076
+              },
+              {
+                "InputTokens": 23126,
+                "CachedTokens": 6705,
+                "OutputTokens": 722
+              },
+              {
+                "InputTokens": 34661,
+                "CachedTokens": 23124,
+                "OutputTokens": 739
+              },
+              {
+                "InputTokens": 35859,
+                "CachedTokens": 34659,
+                "OutputTokens": 279
+              },
+              {
+                "InputTokens": 38909,
+                "CachedTokens": 35857,
+                "OutputTokens": 3625
+              },
+              {
+                "InputTokens": 43258,
+                "CachedTokens": 38907,
+                "OutputTokens": 3420
+              },
+              {
+                "InputTokens": 47177,
+                "CachedTokens": 43256,
+                "OutputTokens": 2666
+              },
+              {
+                "InputTokens": 50115,
+                "CachedTokens": 47175,
+                "OutputTokens": 2830
+              },
+              {
+                "InputTokens": 53120,
+                "CachedTokens": 50113,
+                "OutputTokens": 855
+              },
+              {
+                "InputTokens": 54159,
+                "CachedTokens": 53118,
+                "OutputTokens": 455
+              },
+              {
+                "InputTokens": 54665,
+                "CachedTokens": 54157,
+                "OutputTokens": 1200
+              }
+            ],
+            "ToolCalls": {
+              "apply_patch": 5,
+              "build_validate": 1,
+              "finish": 1,
+              "list_files": 2,
+              "move_file": 6,
+              "read_file": 18,
+              "run_tests": 1,
+              "search_code": 8
+            },
+            "Duration": 239626186300,
+            "Effort": "medium",
+            "FinishRefusals": 0,
+            "Tools": {
+              "Calls": {
+                "apply_patch": 5,
+                "build_validate": 1,
+                "list_files": 2,
+                "move_file": 6,
+                "read_file": 18,
+                "run_tests": 1,
+                "search_code": 8
+              },
+              "ByCapability": {
+                "execute": 2,
+                "read": 28,
+                "write": 11
+              },
+              "Errors": {},
+              "TotalCalls": 41,
+              "Characters": 74233,
+              "FileReads": 18,
+              "UniqueFiles": 18,
+              "DuplicateReads": 0,
+              "LinesRead": 988,
+              "Files": [
+                "src/main/java/com/example/demo/catalog/ExcursionRatingSource.java",
+                "src/main/java/com/example/demo/catalog/ExcursionReviewFacts.java",
+                "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCurationRepository.java",
+                "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationJpaRepository.java",
+                "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationRepositoryAdapter.java",
+                "src/main/java/com/example/demo/catalog/internal/web/ExcursionExceptionAdvice.java",
+                "src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java",
+                "src/main/java/com/example/demo/catalog/package-info.java",
+                "src/main/java/com/example/demo/review/internal/queries/ExcursionRatingSourceHandler.java",
+                "src/main/java/com/example/demo/review/package-info.java",
+                "src/main/java/com/example/demo/shared/annotations/UseCase.java",
+                "src/main/java/com/example/demo/shared/web/ApiProblem.java",
+                "src/test/java/com/example/demo/ModularityTests.java",
+                "src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java"
+              ],
+              "FilesWritten": [
+                "src/main/java/com/example/demo/catalog/ExcursionSocialProofCurationSource.java",
+                "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/internal/application/usecases/live/CurateSocialProofUseCase.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCuration.java",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProofCurationRepository.java",
+                "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationJpaRepository.java",
+                "src/main/java/com/example/demo/catalog/internal/infrastructure/live/SocialProofCurationRepositoryAdapter.java",
+                "src/main/java/com/example/demo/catalog/internal/web/admin/SocialProofAdminController.java",
+                "src/main/java/com/example/demo/socialproof/internal/application/CurateSocialProofUseCase.java",
+                "src/main/java/com/example/demo/socialproof/internal/application/SocialProofCurationSourceHandler.java",
+                "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCuration.java",
+                "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofCurationRepository.java",
+                "src/main/java/com/example/demo/socialproof/internal/domain/SocialProofException.java",
+                "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationJpaRepository.java",
+                "src/main/java/com/example/demo/socialproof/internal/infrastructure/SocialProofCurationRepositoryAdapter.java",
+                "src/main/java/com/example/demo/socialproof/internal/web/SocialProofAdminController.java",
+                "src/main/java/com/example/demo/socialproof/internal/web/SocialProofExceptionAdvice.java",
+                "src/main/java/com/example/demo/socialproof/package-info.java",
+                "src/test/java/com/example/demo/catalog/SocialProofCurationIntegrationTest.java"
+              ],
+              "LinesAdded": 449,
+              "LinesRemoved": 323,
+              "Truncated": 0,
+              "Withheld": 0
+            },
+            "ArchitectureChecks": [
+              {
+                "Kind": "tests",
+                "Step": 9,
+                "Trigger": "run_tests",
+                "Duration": 129993131200,
+                "Violations": null,
+                "Introduced": null,
+                "Existing": 0,
+                "Resolved": 0,
+                "Groups": null,
+                "Error": "",
+                "Tests": 1,
+                "Failed": 0,
+                "Mixed": true
+              }
+            ]
+          },
+          "Started": "2026-11-28T06:02:02.2669782+02:00",
+          "Ended": "2026-11-28T06:06:01.8922153+02:00"
+        },
+        {
+          "ID": "T2",
+          "Role": "tester",
+          "State": "succeeded",
+          "Reason": "",
+          "Attempts": 1,
+          "Budget": {
+            "MaxSteps": 25,
+            "MaxTokens": 100000,
+            "Timeout": 1800000000000
+          },
+          "Prepared": null,
+          "Outcome": {
+            "TaskID": "T2",
+            "Status": "finished",
+            "Result": {
+              "status": "passed",
+              "summary": "Ran com.example.demo.catalog.SocialProofCurationIntegrationTest and the architecture test ModularityTests with Maven. All 5 tests passed (0 failed, 0 errors, 0 skipped). No code was changed.",
+              "tests_run": [
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "ModularityTests"
+              ]
+            },
+            "Error": "",
+            "Steps": 2,
+            "Usage": {
+              "InputTokens": 9151,
+              "CachedTokens": 4510,
+              "OutputTokens": 292
+            },
+            "CallUsage": [
+              {
+                "InputTokens": 4514,
+                "CachedTokens": 0,
+                "OutputTokens": 85
+              },
+              {
+                "InputTokens": 4637,
+                "CachedTokens": 4510,
+                "OutputTokens": 207
+              }
+            ],
+            "ToolCalls": {
+              "finish": 1,
+              "run_tests": 1
+            },
+            "Duration": 115017081200,
+            "Effort": "medium",
+            "FinishRefusals": 0,
+            "Tools": {
+              "Calls": {
+                "run_tests": 1
+              },
+              "ByCapability": {
+                "execute": 1
+              },
+              "Errors": {},
+              "TotalCalls": 1,
+              "Characters": 57,
+              "FileReads": 0,
+              "UniqueFiles": 0,
+              "DuplicateReads": 0,
+              "LinesRead": 0,
+              "Files": null,
+              "FilesWritten": null,
+              "LinesAdded": 0,
+              "LinesRemoved": 0,
+              "Truncated": 0,
+              "Withheld": 0
+            },
+            "ArchitectureChecks": [
+              {
+                "Kind": "tests",
+                "Step": 1,
+                "Trigger": "run_tests",
+                "Duration": 112826108100,
+                "Violations": null,
+                "Introduced": null,
+                "Existing": 0,
+                "Resolved": 0,
+                "Groups": null,
+                "Error": "",
+                "Tests": 1,
+                "Failed": 0,
+                "Mixed": true
+              }
+            ]
+          },
+          "Started": "2026-11-28T06:06:01.8987917+02:00",
+          "Ended": "2026-11-28T06:07:56.9175042+02:00"
+        }
+      ],
+      "Usage": {
+        "InputTokens": 450909,
+        "CachedTokens": 391581,
+        "OutputTokens": 18159
+      },
+      "Started": "2026-11-28T06:02:02.2658408+02:00",
+      "Ended": "2026-11-28T06:07:56.9228844+02:00"
+    }
+  ],
+  "Questions": null,
+  "Arbitrated": false,
+  "Arbitration": null,
+  "OpenQuestions": null,
+  "Problem": "",
+  "Usage": {
+    "InputTokens": 907470,
+    "CachedTokens": 770359,
+    "OutputTokens": 34270
+  },
+  "OwnTestFailures": null
+}

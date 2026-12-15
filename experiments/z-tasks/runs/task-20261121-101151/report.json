@@ -1,0 +1,804 @@
+{
+  "Task": {
+    "ID": "20261121-101151",
+    "Description": "After the last merge the module checks report a cycle between `catalog` and `review`: catalog's `ExcursionSocialProofProvider` now calls `ReviewQueries` directly and `LiveExcursionListener` listens to `ReviewEvent.RatingChanged`, while review still depends on catalog. Remove the cycle. The original design, which we recommend restoring, is an inverted dependency: catalog owns a small SPI for the real review figures (count and average) and the change event, review implements the SPI and publishes the event, and the figures are read through review's code, not its tables. The storefront's real review figures and the refresh of the live card after a review change must work as before. Fix it without workarounds around the module rules, without losing behaviour and with the project's own tests green, and change only what the repair needs: no module is added, removed or merged, and modules the repair does not touch keep their dependencies."
+  },
+  "Mode": "baseline",
+  "Gate": false,
+  "Status": "done",
+  "Plans": [
+    {
+      "interpretation": "Break the catalog<->review cycle by inverting the two dependencies. Catalog owns a small SPI (review figures: count and average for an excursion) and its own change event (ExcursionRatingChanged). Review implements the SPI by reading through its own ReviewQueries and publishes the catalog event instead of ReviewEvent.RatingChanged. Catalog no longer imports review; review keeps depending on catalog as it does today. Storefront figures and the live-card refresh must behave as before.",
+      "modules": [
+        "catalog",
+        "review"
+      ],
+      "files": [
+        "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+        "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+        "src/main/java/com/example/demo/catalog/package-info.java",
+        "src/main/java/com/example/demo/catalog/ExcursionReviewSource.java",
+        "src/main/java/com/example/demo/catalog/ExcursionRatingChanged.java",
+        "src/main/java/com/example/demo/review/ReviewEvent.java",
+        "src/main/java/com/example/demo/review/package-info.java",
+        "src/main/java/com/example/demo/review/internal/application/SubmitReviewUseCase.java",
+        "src/main/java/com/example/demo/review/internal/application/RemoveSeededReviewsUseCase.java",
+        "src/main/java/com/example/demo/review/internal/application/SeedExcursionReviewsUseCase.java",
+        "src/main/java/com/example/demo/review/internal/queries/ExcursionReviewFiguresHandler.java"
+      ],
+      "tests": [
+        "com.example.demo.review.internal.application.ReviewUseCasesTest",
+        "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+        "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+        "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+        "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+        "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+        "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+      ],
+      "tasks": [
+        {
+          "id": "T1",
+          "role": "coder",
+          "goal": "Invert the catalog->review dependency. (1) In catalog's public package com.example.demo.catalog create interface ExcursionReviewSource with method ReviewFigures figuresFor(UUID excursionId) and nested record ReviewFigures(long count, Double average) (average null when count is 0; document that absent excursions give count 0). (2) In catalog's public package create record ExcursionRatingChanged(UUID excursionId, Instant occurredAt) with a convenience constructor (UUID excursionId) that uses Instant.now(), javadoc saying the review module publishes it when an excursion's review aggregate moves and catalog recomputes the live card. (3) In ExcursionSocialProofProvider replace ObjectProvider<ReviewQueries> with ObjectProvider<ExcursionReviewSource>; keep the optional behaviour (zero/null without the bean) and the same rounding of the average to 2 decimals and the same mapping to ReviewStats. Remove the review import. (4) In LiveExcursionListener replace the ReviewEvent.RatingChanged listener with a @ApplicationModuleListener on catalog's ExcursionRatingChanged that calls recalculate exactly as before; remove the review import. (5) In review: remove the RatingChanged record from ReviewEvent (keep Opened and occurredAt; fix its javadoc so it no longer mentions RatingChanged). Change SubmitReviewUseCase, RemoveSeededReviewsUseCase and SeedExcursionReviewsUseCase to publish com.example.demo.catalog.ExcursionRatingChanged instead, same timing and same ids; fix their javadoc references. (6) Create in review/internal/queries a package-private class ExcursionReviewFiguresHandler implementing catalog's ExcursionReviewSource, annotated with the project's @Queries (com.example.demo.shared.annotations.Queries) with a bean name like the fulfilment handler does, that answers figuresFor by calling ReviewQueries.statsForExcursion (review's own read API, never its tables) and maps it to ExcursionReviewSource.ReviewFigures. (7) Update catalog/package-info.java public-API list to mention ExcursionReviewSource and ExcursionRatingChanged, and review/package-info.java so its RatingChanged mention now names catalog's ExcursionRatingChanged. Do not add or remove modules, do not change any other dependencies, and do not touch tests except where a test references the removed ReviewEvent.RatingChanged (none are known). Verify with grep that catalog main code no longer imports com.example.demo.review.",
+          "context": "The cycle: catalog's ExcursionSocialProofProvider imported ReviewQueries and LiveExcursionListener imported ReviewEvent, while review's CatalogGateway already imports catalog's ExcursionCardQueries and ExcursionReviewFacts. Catalog must not import review after the change. The existing pattern to follow is ExcursionBookingCountSource (catalog SPI) implemented by fulfilment's ExcursionBookingCountHandler. Behaviour must not change: the storefront real review count/average counts every submitted review (the stats rule), and recompute runs on each review change. Events are id-only and handled asynchronously via @ApplicationModuleListener; keep that. Note for the report: pending event_publication rows that stored the old ReviewEvent.RatingChanged class name will no longer be replayed to the listener.",
+          "depends_on": null,
+          "facts": {
+            "files": [
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/package-info.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/ExcursionReviewSource.java",
+                "role": "new"
+              },
+              {
+                "path": "src/main/java/com/example/demo/catalog/ExcursionRatingChanged.java",
+                "role": "new"
+              },
+              {
+                "path": "src/main/java/com/example/demo/review/ReviewEvent.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/review/package-info.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/review/internal/application/SubmitReviewUseCase.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/review/internal/application/RemoveSeededReviewsUseCase.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/review/internal/application/SeedExcursionReviewsUseCase.java",
+                "role": "edit"
+              },
+              {
+                "path": "src/main/java/com/example/demo/review/internal/queries/ExcursionReviewFiguresHandler.java",
+                "role": "new"
+              }
+            ],
+            "callers": [
+              "com.example.demo.catalog.internal.application.live.LiveExcursionFactory -> com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider",
+              "com.example.demo.catalog.internal.application.listeners.live.LiveExcursionListener -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)",
+              "com.example.demo.review.internal.application.SubmitReviewUseCase -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)",
+              "com.example.demo.review.internal.application.RemoveSeededReviewsUseCase -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)",
+              "com.example.demo.review.internal.application.SeedExcursionReviewsUseCase -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)"
+            ],
+            "named_interfaces": [],
+            "tests_reaching": [
+              "com.example.demo.review.internal.application.ReviewUseCasesTest",
+              "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+              "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+              "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+              "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+              "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+            ]
+          },
+          "expected_output": {
+            "tests": [
+              "com.example.demo.review.internal.application.ReviewUseCasesTest",
+              "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+              "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+              "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+              "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+              "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+            ],
+            "modularity_tests": true
+          }
+        },
+        {
+          "id": "T2",
+          "role": "tester",
+          "goal": "Run the test classes named in expected_output and the architecture test ModularityTests, and report each failure with its reason.",
+          "context": "Run after the coder's change to confirm the catalog<->review cycle is gone and the storefront review figures and live-card refresh still pass.",
+          "depends_on": [
+            "T1"
+          ],
+          "facts": {
+            "files": null,
+            "callers": [],
+            "named_interfaces": [],
+            "tests_reaching": [
+              "com.example.demo.ModularityTests"
+            ]
+          },
+          "expected_output": {
+            "tests": [
+              "com.example.demo.review.internal.application.ReviewUseCasesTest",
+              "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+              "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+              "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+              "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+              "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+              "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+            ],
+            "modularity_tests": true
+          }
+        }
+      ],
+      "assumptions": [
+        "The SPI and event live in catalog's public package com.example.demo.catalog, next to ExcursionBookingCountSource, since catalog must own them.",
+        "The review-side SPI implementation is a new handler in review/internal/queries that delegates to ReviewQueries.statsForExcursion, so figures are read through review's code.",
+        "ReviewEvent keeps only Opened; RatingChanged moves to catalog as ExcursionRatingChanged, so review's public event API loses RatingChanged.",
+        "Pending event_publication rows storing the old RatingChanged class are not replayed after the rename; no data migration is planned.",
+        "No test is added; the existing tests cover the stats, seeding, submit and live-card paths."
+      ],
+      "unresolved_questions": null
+    }
+  ],
+  "Planning": [
+    {
+      "TaskID": "plan",
+      "Status": "finished",
+      "Result": {
+        "interpretation": "Break the catalog<->review cycle by inverting the two dependencies. Catalog owns a small SPI (review figures: count and average for an excursion) and its own change event (ExcursionRatingChanged). Review implements the SPI by reading through its own ReviewQueries and publishes the catalog event instead of ReviewEvent.RatingChanged. Catalog no longer imports review; review keeps depending on catalog as it does today. Storefront figures and the live-card refresh must behave as before.",
+        "modules": [
+          "catalog",
+          "review"
+        ],
+        "tasks": [
+          {
+            "id": "T1",
+            "role": "coder",
+            "goal": "Invert the catalog->review dependency. (1) In catalog's public package com.example.demo.catalog create interface ExcursionReviewSource with method ReviewFigures figuresFor(UUID excursionId) and nested record ReviewFigures(long count, Double average) (average null when count is 0; document that absent excursions give count 0). (2) In catalog's public package create record ExcursionRatingChanged(UUID excursionId, Instant occurredAt) with a convenience constructor (UUID excursionId) that uses Instant.now(), javadoc saying the review module publishes it when an excursion's review aggregate moves and catalog recomputes the live card. (3) In ExcursionSocialProofProvider replace ObjectProvider<ReviewQueries> with ObjectProvider<ExcursionReviewSource>; keep the optional behaviour (zero/null without the bean) and the same rounding of the average to 2 decimals and the same mapping to ReviewStats. Remove the review import. (4) In LiveExcursionListener replace the ReviewEvent.RatingChanged listener with a @ApplicationModuleListener on catalog's ExcursionRatingChanged that calls recalculate exactly as before; remove the review import. (5) In review: remove the RatingChanged record from ReviewEvent (keep Opened and occurredAt; fix its javadoc so it no longer mentions RatingChanged). Change SubmitReviewUseCase, RemoveSeededReviewsUseCase and SeedExcursionReviewsUseCase to publish com.example.demo.catalog.ExcursionRatingChanged instead, same timing and same ids; fix their javadoc references. (6) Create in review/internal/queries a package-private class ExcursionReviewFiguresHandler implementing catalog's ExcursionReviewSource, annotated with the project's @Queries (com.example.demo.shared.annotations.Queries) with a bean name like the fulfilment handler does, that answers figuresFor by calling ReviewQueries.statsForExcursion (review's own read API, never its tables) and maps it to ExcursionReviewSource.ReviewFigures. (7) Update catalog/package-info.java public-API list to mention ExcursionReviewSource and ExcursionRatingChanged, and review/package-info.java so its RatingChanged mention now names catalog's ExcursionRatingChanged. Do not add or remove modules, do not change any other dependencies, and do not touch tests except where a test references the removed ReviewEvent.RatingChanged (none are known). Verify with grep that catalog main code no longer imports com.example.demo.review.",
+            "context": "The cycle: catalog's ExcursionSocialProofProvider imported ReviewQueries and LiveExcursionListener imported ReviewEvent, while review's CatalogGateway already imports catalog's ExcursionCardQueries and ExcursionReviewFacts. Catalog must not import review after the change. The existing pattern to follow is ExcursionBookingCountSource (catalog SPI) implemented by fulfilment's ExcursionBookingCountHandler. Behaviour must not change: the storefront real review count/average counts every submitted review (the stats rule), and recompute runs on each review change. Events are id-only and handled asynchronously via @ApplicationModuleListener; keep that. Note for the report: pending event_publication rows that stored the old ReviewEvent.RatingChanged class name will no longer be replayed to the listener.",
+            "facts": {
+              "files": [
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/package-info.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionReviewSource.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionRatingChanged.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/ReviewEvent.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/package-info.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/internal/application/SubmitReviewUseCase.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/internal/application/RemoveSeededReviewsUseCase.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/internal/application/SeedExcursionReviewsUseCase.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/internal/queries/ExcursionReviewFiguresHandler.java",
+                  "role": "new"
+                }
+              ],
+              "callers": [
+                "com.example.demo.catalog.internal.application.live.LiveExcursionFactory -> com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider",
+                "com.example.demo.catalog.internal.application.listeners.live.LiveExcursionListener -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)",
+                "com.example.demo.review.internal.application.SubmitReviewUseCase -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)",
+                "com.example.demo.review.internal.application.RemoveSeededReviewsUseCase -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)",
+                "com.example.demo.review.internal.application.SeedExcursionReviewsUseCase -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)"
+              ],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.review.internal.application.ReviewUseCasesTest",
+                "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+                "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+                "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+                "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+              ]
+            },
+            "expected_output": {
+              "tests": [
+                "com.example.demo.review.internal.application.ReviewUseCasesTest",
+                "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+                "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+                "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+                "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+              ],
+              "modularity_tests": true
+            }
+          },
+          {
+            "id": "T2",
+            "role": "tester",
+            "goal": "Run the test classes named in expected_output and the architecture test ModularityTests, and report each failure with its reason.",
+            "context": "Run after the coder's change to confirm the catalog<->review cycle is gone and the storefront review figures and live-card refresh still pass.",
+            "facts": {
+              "files": [],
+              "callers": [],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.ModularityTests"
+              ]
+            },
+            "depends_on": [
+              "T1"
+            ],
+            "expected_output": {
+              "tests": [
+                "com.example.demo.ModularityTests",
+                "com.example.demo.review.internal.application.ReviewUseCasesTest",
+                "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+                "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+                "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+                "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+              ],
+              "modularity_tests": true
+            }
+          }
+        ],
+        "assumptions": [
+          "The SPI and event live in catalog's public package com.example.demo.catalog, next to ExcursionBookingCountSource, since catalog must own them.",
+          "The review-side SPI implementation is a new handler in review/internal/queries that delegates to ReviewQueries.statsForExcursion, so figures are read through review's code.",
+          "ReviewEvent keeps only Opened; RatingChanged moves to catalog as ExcursionRatingChanged, so review's public event API loses RatingChanged.",
+          "Pending event_publication rows storing the old RatingChanged class are not replayed after the rename; no data migration is planned.",
+          "No test is added; the existing tests cover the stats, seeding, submit and live-card paths."
+        ]
+      },
+      "Error": "",
+      "Steps": 8,
+      "Usage": {
+        "InputTokens": 223398,
+        "CachedTokens": 178338,
+        "OutputTokens": 10894
+      },
+      "CallUsage": [
+        {
+          "InputTokens": 4379,
+          "CachedTokens": 0,
+          "OutputTokens": 237
+        },
+        {
+          "InputTokens": 11678,
+          "CachedTokens": 4375,
+          "OutputTokens": 451
+        },
+        {
+          "InputTokens": 21925,
+          "CachedTokens": 11676,
+          "OutputTokens": 515
+        },
+        {
+          "InputTokens": 24922,
+          "CachedTokens": 21923,
+          "OutputTokens": 470
+        },
+        {
+          "InputTokens": 32605,
+          "CachedTokens": 24920,
+          "OutputTokens": 2732
+        },
+        {
+          "InputTokens": 38703,
+          "CachedTokens": 32603,
+          "OutputTokens": 1991
+        },
+        {
+          "InputTokens": 44142,
+          "CachedTokens": 38701,
+          "OutputTokens": 487
+        },
+        {
+          "InputTokens": 45044,
+          "CachedTokens": 44140,
+          "OutputTokens": 4011
+        }
+      ],
+      "ToolCalls": {
+        "finish": 1,
+        "list_files": 3,
+        "read_file": 11,
+        "search_code": 12
+      },
+      "Duration": 58112811600,
+      "Effort": "medium",
+      "FinishRefusals": 0,
+      "Tools": {
+        "Calls": {
+          "list_files": 3,
+          "read_file": 11,
+          "search_code": 12
+        },
+        "ByCapability": {
+          "read": 26
+        },
+        "Errors": {},
+        "TotalCalls": 26,
+        "Characters": 79453,
+        "FileReads": 11,
+        "UniqueFiles": 11,
+        "DuplicateReads": 0,
+        "LinesRead": 637,
+        "Files": [
+          "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+          "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+          "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+          "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java",
+          "src/main/java/com/example/demo/catalog/package-info.java",
+          "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/ExcursionBookingCountHandler.java",
+          "src/main/java/com/example/demo/review/ReviewEvent.java",
+          "src/main/java/com/example/demo/review/ReviewQueries.java",
+          "src/main/java/com/example/demo/review/internal/external/CatalogGateway.java",
+          "src/main/java/com/example/demo/review/package-info.java",
+          "src/test/java/com/example/demo/ModularityTests.java"
+        ],
+        "FilesWritten": null,
+        "LinesAdded": 0,
+        "LinesRemoved": 0,
+        "Truncated": 0,
+        "Withheld": 0
+      },
+      "ArchitectureChecks": null
+    }
+  ],
+  "Prepared": null,
+  "Runs": [
+    {
+      "ID": "20261121-101322.395",
+      "Plan": {
+        "Summary": "Break the catalog<->review cycle by inverting the two dependencies. Catalog owns a small SPI (review figures: count and average for an excursion) and its own change event (ExcursionRatingChanged). Review implements the SPI by reading through its own ReviewQueries and publishes the catalog event instead of ReviewEvent.RatingChanged. Catalog no longer imports review; review keeps depending on catalog as it does today. Storefront figures and the live-card refresh must behave as before.",
+        "Tasks": [
+          {
+            "ID": "T1",
+            "Role": "coder",
+            "Goal": "Invert the catalog->review dependency. (1) In catalog's public package com.example.demo.catalog create interface ExcursionReviewSource with method ReviewFigures figuresFor(UUID excursionId) and nested record ReviewFigures(long count, Double average) (average null when count is 0; document that absent excursions give count 0). (2) In catalog's public package create record ExcursionRatingChanged(UUID excursionId, Instant occurredAt) with a convenience constructor (UUID excursionId) that uses Instant.now(), javadoc saying the review module publishes it when an excursion's review aggregate moves and catalog recomputes the live card. (3) In ExcursionSocialProofProvider replace ObjectProvider<ReviewQueries> with ObjectProvider<ExcursionReviewSource>; keep the optional behaviour (zero/null without the bean) and the same rounding of the average to 2 decimals and the same mapping to ReviewStats. Remove the review import. (4) In LiveExcursionListener replace the ReviewEvent.RatingChanged listener with a @ApplicationModuleListener on catalog's ExcursionRatingChanged that calls recalculate exactly as before; remove the review import. (5) In review: remove the RatingChanged record from ReviewEvent (keep Opened and occurredAt; fix its javadoc so it no longer mentions RatingChanged). Change SubmitReviewUseCase, RemoveSeededReviewsUseCase and SeedExcursionReviewsUseCase to publish com.example.demo.catalog.ExcursionRatingChanged instead, same timing and same ids; fix their javadoc references. (6) Create in review/internal/queries a package-private class ExcursionReviewFiguresHandler implementing catalog's ExcursionReviewSource, annotated with the project's @Queries (com.example.demo.shared.annotations.Queries) with a bean name like the fulfilment handler does, that answers figuresFor by calling ReviewQueries.statsForExcursion (review's own read API, never its tables) and maps it to ExcursionReviewSource.ReviewFigures. (7) Update catalog/package-info.java public-API list to mention ExcursionReviewSource and ExcursionRatingChanged, and review/package-info.java so its RatingChanged mention now names catalog's ExcursionRatingChanged. Do not add or remove modules, do not change any other dependencies, and do not touch tests except where a test references the removed ReviewEvent.RatingChanged (none are known). Verify with grep that catalog main code no longer imports com.example.demo.review.",
+            "Context": "The cycle: catalog's ExcursionSocialProofProvider imported ReviewQueries and LiveExcursionListener imported ReviewEvent, while review's CatalogGateway already imports catalog's ExcursionCardQueries and ExcursionReviewFacts. Catalog must not import review after the change. The existing pattern to follow is ExcursionBookingCountSource (catalog SPI) implemented by fulfilment's ExcursionBookingCountHandler. Behaviour must not change: the storefront real review count/average counts every submitted review (the stats rule), and recompute runs on each review change. Events are id-only and handled asynchronously via @ApplicationModuleListener; keep that. Note for the report: pending event_publication rows that stored the old ReviewEvent.RatingChanged class name will no longer be replayed to the listener.",
+            "DependsOn": null,
+            "Facts": {
+              "files": [
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/package-info.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionReviewSource.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/catalog/ExcursionRatingChanged.java",
+                  "role": "new"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/ReviewEvent.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/package-info.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/internal/application/SubmitReviewUseCase.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/internal/application/RemoveSeededReviewsUseCase.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/internal/application/SeedExcursionReviewsUseCase.java",
+                  "role": "edit"
+                },
+                {
+                  "path": "src/main/java/com/example/demo/review/internal/queries/ExcursionReviewFiguresHandler.java",
+                  "role": "new"
+                }
+              ],
+              "callers": [
+                "com.example.demo.catalog.internal.application.live.LiveExcursionFactory -> com.example.demo.catalog.internal.application.live.ExcursionSocialProofProvider",
+                "com.example.demo.catalog.internal.application.listeners.live.LiveExcursionListener -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)",
+                "com.example.demo.review.internal.application.SubmitReviewUseCase -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)",
+                "com.example.demo.review.internal.application.RemoveSeededReviewsUseCase -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)",
+                "com.example.demo.review.internal.application.SeedExcursionReviewsUseCase -> ReviewEvent.RatingChanged (to become ExcursionRatingChanged)"
+              ],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.review.internal.application.ReviewUseCasesTest",
+                "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+                "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+                "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+                "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+              ]
+            },
+            "ExpectedOutput": {
+              "tests": [
+                "com.example.demo.review.internal.application.ReviewUseCasesTest",
+                "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+                "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+                "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+                "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+              ],
+              "modularity_tests": true
+            }
+          },
+          {
+            "ID": "T2",
+            "Role": "tester",
+            "Goal": "Run the test classes named in expected_output and the architecture test ModularityTests, and report each failure with its reason.",
+            "Context": "Run after the coder's change to confirm the catalog<->review cycle is gone and the storefront review figures and live-card refresh still pass.",
+            "DependsOn": [
+              "T1"
+            ],
+            "Facts": {
+              "files": null,
+              "callers": [],
+              "named_interfaces": [],
+              "tests_reaching": [
+                "com.example.demo.ModularityTests"
+              ]
+            },
+            "ExpectedOutput": {
+              "tests": [
+                "com.example.demo.review.internal.application.ReviewUseCasesTest",
+                "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+                "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+                "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+                "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+              ],
+              "modularity_tests": true
+            }
+          }
+        ]
+      },
+      "Status": "succeeded",
+      "Tasks": [
+        {
+          "ID": "T1",
+          "Role": "coder",
+          "State": "succeeded",
+          "Reason": "",
+          "Attempts": 1,
+          "Budget": {
+            "MaxSteps": 40,
+            "MaxTokens": 150000,
+            "Timeout": 1800000000000
+          },
+          "Prepared": null,
+          "Outcome": {
+            "TaskID": "T1",
+            "Status": "finished",
+            "Result": {
+              "status": "done",
+              "summary": "Inverted the catalog->review dependency. Catalog now defines the public SPI ExcursionReviewSource (figuresFor, nested ReviewFigures(long count, Double average), with javadoc that absent excursions give count 0) and the id-only event ExcursionRatingChanged(UUID excursionId, Instant occurredAt) with a convenience constructor. ExcursionSocialProofProvider takes ObjectProvider<ExcursionReviewSource> and keeps the optional behaviour, the 2-decimal HALF_UP rounding and the ReviewStats mapping. LiveExcursionListener now listens with @ApplicationModuleListener on ExcursionRatingChanged and calls recalculate as before. Review removed ReviewEvent.RatingChanged (Opened and occurredAt kept, javadoc fixed). SubmitReviewUseCase, RemoveSeededReviewsUseCase and SeedExcursionReviewsUseCase publish ExcursionRatingChanged at the same points with the same ids. New review/internal/queries/ExcursionReviewFiguresHandler (package-private, @Queries(\"reviewExcursionReviewFiguresSource\")) implements the SPI by calling ReviewQueries.statsForExcursion. catalog/package-info and review/package-info updated. Grep confirms no com.example.demo.review references remain under catalog main code. build_validate passes; the 8 listed test classes (including ModularityTests) ran: 63 passed, 0 failed.",
+              "changed_files": [
+                "src/main/java/com/example/demo/catalog/ExcursionReviewSource.java",
+                "src/main/java/com/example/demo/catalog/ExcursionRatingChanged.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                "src/main/java/com/example/demo/catalog/package-info.java",
+                "src/main/java/com/example/demo/review/ReviewEvent.java",
+                "src/main/java/com/example/demo/review/package-info.java",
+                "src/main/java/com/example/demo/review/internal/application/SubmitReviewUseCase.java",
+                "src/main/java/com/example/demo/review/internal/application/RemoveSeededReviewsUseCase.java",
+                "src/main/java/com/example/demo/review/internal/application/SeedExcursionReviewsUseCase.java",
+                "src/main/java/com/example/demo/review/internal/queries/ExcursionReviewFiguresHandler.java"
+              ],
+              "open_questions": [
+                "Pending event_publication rows that stored the old ReviewEvent.RatingChanged class name will no longer be replayed to the listener (as noted in the task). Decide whether to drain or re-publish them before deploy.",
+                "src/main/java/com/example/demo/catalog/internal/domain/live/SocialProof.java line 14 javadoc still names review's ReviewQueries; I left it untouched as it was not in the file list. It is comment-only and can be updated to ExcursionReviewSource if wanted."
+              ]
+            },
+            "Error": "",
+            "Steps": 8,
+            "Usage": {
+              "InputTokens": 253003,
+              "CachedTokens": 207048,
+              "OutputTokens": 17406
+            },
+            "CallUsage": [
+              {
+                "InputTokens": 6359,
+                "CachedTokens": 0,
+                "OutputTokens": 483
+              },
+              {
+                "InputTokens": 16460,
+                "CachedTokens": 6355,
+                "OutputTokens": 484
+              },
+              {
+                "InputTokens": 23886,
+                "CachedTokens": 16458,
+                "OutputTokens": 286
+              },
+              {
+                "InputTokens": 30122,
+                "CachedTokens": 23884,
+                "OutputTokens": 8942
+              },
+              {
+                "InputTokens": 39312,
+                "CachedTokens": 30120,
+                "OutputTokens": 5529
+              },
+              {
+                "InputTokens": 45323,
+                "CachedTokens": 39310,
+                "OutputTokens": 198
+              },
+              {
+                "InputTokens": 45602,
+                "CachedTokens": 45321,
+                "OutputTokens": 299
+              },
+              {
+                "InputTokens": 45939,
+                "CachedTokens": 45600,
+                "OutputTokens": 1185
+              }
+            ],
+            "ToolCalls": {
+              "apply_patch": 2,
+              "build_validate": 1,
+              "finish": 1,
+              "read_file": 11,
+              "run_tests": 1,
+              "search_code": 7
+            },
+            "Duration": 229275219200,
+            "Effort": "medium",
+            "FinishRefusals": 0,
+            "Tools": {
+              "Calls": {
+                "apply_patch": 2,
+                "build_validate": 1,
+                "read_file": 11,
+                "run_tests": 1,
+                "search_code": 7
+              },
+              "ByCapability": {
+                "execute": 2,
+                "read": 18,
+                "write": 2
+              },
+              "Errors": {
+                "apply_patch": 1
+              },
+              "TotalCalls": 22,
+              "Characters": 57232,
+              "FileReads": 11,
+              "UniqueFiles": 11,
+              "DuplicateReads": 0,
+              "LinesRead": 730,
+              "Files": [
+                "src/main/java/com/example/demo/catalog/ExcursionBookingCountSource.java",
+                "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/package-info.java",
+                "src/main/java/com/example/demo/fulfilment/internal/queries/catalog/ExcursionBookingCountHandler.java",
+                "src/main/java/com/example/demo/review/ReviewEvent.java",
+                "src/main/java/com/example/demo/review/ReviewQueries.java",
+                "src/main/java/com/example/demo/review/internal/application/RemoveSeededReviewsUseCase.java",
+                "src/main/java/com/example/demo/review/internal/application/SeedExcursionReviewsUseCase.java",
+                "src/main/java/com/example/demo/review/internal/application/SubmitReviewUseCase.java",
+                "src/main/java/com/example/demo/review/package-info.java"
+              ],
+              "FilesWritten": [
+                "src/main/java/com/example/demo/catalog/ExcursionRatingChanged.java",
+                "src/main/java/com/example/demo/catalog/ExcursionReviewSource.java",
+                "src/main/java/com/example/demo/catalog/internal/application/listeners/live/LiveExcursionListener.java",
+                "src/main/java/com/example/demo/catalog/internal/application/live/ExcursionSocialProofProvider.java",
+                "src/main/java/com/example/demo/catalog/package-info.java",
+                "src/main/java/com/example/demo/review/ReviewEvent.java",
+                "src/main/java/com/example/demo/review/internal/application/RemoveSeededReviewsUseCase.java",
+                "src/main/java/com/example/demo/review/internal/application/SeedExcursionReviewsUseCase.java",
+                "src/main/java/com/example/demo/review/internal/application/SubmitReviewUseCase.java",
+                "src/main/java/com/example/demo/review/internal/queries/ExcursionReviewFiguresHandler.java",
+                "src/main/java/com/example/demo/review/package-info.java"
+              ],
+              "LinesAdded": 98,
+              "LinesRemoved": 40,
+              "Truncated": 0,
+              "Withheld": 0
+            },
+            "ArchitectureChecks": [
+              {
+                "Kind": "tests",
+                "Step": 7,
+                "Trigger": "run_tests",
+                "Duration": 131715736200,
+                "Violations": null,
+                "Introduced": null,
+                "Existing": 0,
+                "Resolved": 0,
+                "Groups": null,
+                "Error": "",
+                "Tests": 1,
+                "Failed": 0,
+                "Mixed": true
+              }
+            ]
+          },
+          "Started": "2026-11-21T10:13:22.3959703+01:00",
+          "Ended": "2026-11-21T10:17:11.6722957+01:00"
+        },
+        {
+          "ID": "T2",
+          "Role": "tester",
+          "State": "succeeded",
+          "Reason": "",
+          "Attempts": 1,
+          "Budget": {
+            "MaxSteps": 25,
+            "MaxTokens": 100000,
+            "Timeout": 1800000000000
+          },
+          "Prepared": null,
+          "Outcome": {
+            "TaskID": "T2",
+            "Status": "finished",
+            "Result": {
+              "status": "passed",
+              "summary": "Ran ModularityTests and the seven named test classes with run_tests. All 63 tests passed, 0 failed, 0 errors, 0 skipped. This includes the architecture test, which confirms the catalog<->review cycle is gone, plus the storefront review figures and live-card refresh tests.",
+              "tests_run": [
+                "com.example.demo.ModularityTests",
+                "com.example.demo.review.internal.application.ReviewUseCasesTest",
+                "com.example.demo.review.internal.application.SeedExcursionReviewsUseCaseTest",
+                "com.example.demo.review.internal.queries.ReviewQueriesIntegrationTest",
+                "com.example.demo.review.internal.queries.HomepageTestimonialsTest",
+                "com.example.demo.review.internal.web.ReviewWebIntegrationTest",
+                "com.example.demo.catalog.SocialProofCurationIntegrationTest",
+                "com.example.demo.catalog.internal.queries.LiveExcursionListingIntegrationTest"
+              ]
+            },
+            "Error": "",
+            "Steps": 2,
+            "Usage": {
+              "InputTokens": 9652,
+              "CachedTokens": 4664,
+              "OutputTokens": 689
+            },
+            "CallUsage": [
+              {
+                "InputTokens": 4668,
+                "CachedTokens": 0,
+                "OutputTokens": 271
+              },
+              {
+                "InputTokens": 4984,
+                "CachedTokens": 4664,
+                "OutputTokens": 418
+              }
+            ],
+            "ToolCalls": {
+              "finish": 1,
+              "run_tests": 1
+            },
+            "Duration": 68437062600,
+            "Effort": "medium",
+            "FinishRefusals": 0,
+            "Tools": {
+              "Calls": {
+                "run_tests": 1
+              },
+              "ByCapability": {
+                "execute": 1
+              },
+              "Errors": {},
+              "TotalCalls": 1,
+              "Characters": 59,
+              "FileReads": 0,
+              "UniqueFiles": 0,
+              "DuplicateReads": 0,
+              "LinesRead": 0,
+              "Files": null,
+              "FilesWritten": null,
+              "LinesAdded": 0,
+              "LinesRemoved": 0,
+              "Truncated": 0,
+              "Withheld": 0
+            },
+            "ArchitectureChecks": [
+              {
+                "Kind": "tests",
+                "Step": 1,
+                "Trigger": "run_tests",
+                "Duration": 65260709100,
+                "Violations": null,
+                "Introduced": null,
+                "Existing": 0,
+                "Resolved": 0,
+                "Groups": null,
+                "Error": "",
+                "Tests": 1,
+                "Failed": 0,
+                "Mixed": true
+              }
+            ]
+          },
+          "Started": "2026-11-21T10:17:11.6735105+01:00",
+          "Ended": "2026-11-21T10:18:20.1129765+01:00"
+        }
+      ],
+      "Usage": {
+        "InputTokens": 262655,
+        "CachedTokens": 211712,
+        "OutputTokens": 18095
+      },
+      "Started": "2026-11-21T10:13:22.395438+01:00",
+      "Ended": "2026-11-21T10:18:20.1146877+01:00"
+    }
+  ],
+  "Questions": null,
+  "Arbitrated": false,
+  "Arbitration": null,
+  "OpenQuestions": null,
+  "Problem": "",
+  "Usage": {
+    "InputTokens": 486053,
+    "CachedTokens": 390050,
+    "OutputTokens": 28989
+  },
+  "OwnTestFailures": null
+}
